@@ -29,6 +29,7 @@ struct ConnectedGardenScreen: View {
     @State private var visible = false
     @State private var exitPrompt = false
     @State private var resetPrompt = false
+    @AppStorage(GardenRenderPolicy.gardenAnimationsEnabledKey) private var gardenAnimationsEnabled = true
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -65,7 +66,8 @@ struct ConnectedGardenScreen: View {
             if let garden = store.editorRendered {
                 GardenViewportLayout(compact: verticalSizeClass == .compact, editing: store.editing) {
                     GardenSceneView(renderer: renderer, garden: garden, catalog: catalog,
-                                    motionEnabled: !reduceMotion, active: active && visible && phase == .active && sheet == nil && itemInspection == nil,
+                                    motionEnabled: !reduceMotion, gardenAnimationsEnabled: gardenAnimationsEnabled,
+                                    active: active && visible && phase == .active && sheet == nil && itemInspection == nil,
                                     editorPreview: preview, itemPreview: itemPreview, growthEffects: store.effects, onSelect: { [weak store = store] id in
                         guard let store = store else { return }
                         guard store.candidate == nil && store.itemCandidate == nil else { return }

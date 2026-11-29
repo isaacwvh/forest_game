@@ -1032,6 +1032,33 @@ final class ForestUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["plantDetails.stage"].waitForExistence(timeout: 5))
     }
 
+    func testGameplayAnimationSettingPersistsAcrossRelaunch() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--fixture-health", "--fixture-garden"]
+        let settings = app.buttons["Settings"]
+        let toggle = app.switches["settings.gardenAnimations"]
+        func openSettings() {
+            XCTAssertTrue(settings.waitForExistence(timeout: 15))
+            settings.tap()
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        }
+
+        app.launch()
+        openSettings()
+        let initialValue = toggle.value as? String
+        XCTAssertTrue(initialValue == "1" || initialValue == "0")
+        let changedValue = initialValue == "1" ? "0" : "1"
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, changedValue)
+
+        app.terminate()
+        app.launch()
+        openSettings()
+        XCTAssertEqual(toggle.value as? String, changedValue)
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, initialValue)
+    }
+
     func testGameHelpKeepsControlsOutOfGardenInfoAndRevealsThemOnDemand() {
         let app = XCUIApplication()
         app.launchArguments = ["--fixture-health", "--fixture-garden"]; app.launch()

@@ -7,6 +7,44 @@ import UIKit
 
 @MainActor
 final class GardenRendererTests: XCTestCase {
+    #if DEBUG
+    func testGameplaySettingPausesExistingPlantsAndStartsNewItemsPaused() async throws {
+        var uptime: TimeInterval = 0
+        let performance = GardenPerformanceMonitor(uptime: { uptime })
+        performance.update(thermal: .nominal, lowPower: false)
+        uptime += GardenRenderPolicy.recoverySeconds
+        performance.update(thermal: .nominal, lowPower: false)
+        let renderer = RealityGardenRenderer(visitorModels: VisitorModelLibrary.shared, performance: performance)
+        defer { renderer.stop() }
+        let catalog = try BundleAssetCatalog()
+        var garden = DevelopmentScene.single.garden()
+        let plantID = try XCTUnwrap(garden.plants.first?.id)
+        let item = GardenItem(id: UUID(), itemId: "foxfire-kiln", assetVersion: "1.0.0",
+            modelKey: "assets/items/foxfire-kiln/v1/models/foxfire-kiln-standard.usdz",
+            thumbnailKey: "assets/items/foxfire-kiln/v1/ui/foxfire-kiln-standard.png", x: 2, y: 2, rotationDegrees: 0)
+        renderer.setActive(true)
+        renderer.display(garden, catalog: catalog)
+        try await waitUntil { renderer.modelLoadCount == 1 && !renderer.isLoading }
+        let plantPlayback = renderer.gardenAnimationPauseStates(for: plantID)
+        XCTAssertFalse(plantPlayback.isEmpty)
+        XCTAssertTrue(plantPlayback.allSatisfy { !$0 })
+
+        renderer.setGardenAnimationsEnabled(false)
+        XCTAssertEqual(renderer.gardenAnimationPauseStates(for: plantID), plantPlayback.map { _ in true })
+        garden.items = [item]
+        renderer.display(garden, catalog: catalog)
+        try await waitUntil { renderer.modelLoadCount == 2 && !renderer.isLoading }
+        let itemPlayback = renderer.gardenAnimationPauseStates(for: item.id)
+        XCTAssertFalse(itemPlayback.isEmpty)
+        XCTAssertTrue(itemPlayback.allSatisfy { $0 })
+
+        renderer.setGardenAnimationsEnabled(true)
+        XCTAssertEqual(renderer.gardenAnimationPauseStates(for: plantID), plantPlayback)
+        XCTAssertEqual(renderer.gardenAnimationPauseStates(for: item.id), itemPlayback.map { _ in false })
+        XCTAssertEqual(renderer.modelLoadCount, 2)
+    }
+    #endif
+
     func testFrameTimingPublishesOnlyToItsDiagnosticObserver() {
         let renderer = RealityGardenRenderer()
         defer { renderer.stop() }

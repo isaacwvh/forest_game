@@ -203,6 +203,11 @@ final class RealityGardenRenderer: NSObject, ObservableObject, GardenRenderer, U
     private var debugGeometry: Entity?
     private var isActive = false
     private var wantsMotion = true
+    private var gardenAnimationsEnabled = true
+    private var playsGardenAnimations: Bool {
+        GardenRenderPolicy.playsGardenAnimations(enabled: gardenAnimationsEnabled, motionEnabled: wantsMotion,
+                                                 active: isActive, conservesEffects: conservesEffects)
+    }
     private var groundPicking = false
     private var showBounds = false
     private var yaw: Float = .pi / 4
@@ -518,7 +523,7 @@ final class RealityGardenRenderer: NSObject, ObservableObject, GardenRenderer, U
         // A root clip often contains tracks for its descendants; don't play those twice.
         if let clip = entity.availableAnimations.first {
             let controller = entity.playAnimation(clip.repeat(duration: .infinity), transitionDuration: 0,
-                                                  startsPaused: !wantsMotion || !isActive || conservesEffects)
+                                                  startsPaused: !playsGardenAnimations)
             plantPlaybacks[plantID, default: []].append(controller)
             return 1
         }
@@ -533,10 +538,27 @@ final class RealityGardenRenderer: NSObject, ObservableObject, GardenRenderer, U
         applyMotion()
         updateAccessibility()
     }
-    private func applyMotion() {
+    func setGardenAnimationsEnabled(_ enabled: Bool) {
+        guard !disposed, gardenAnimationsEnabled != enabled else { return }
+        gardenAnimationsEnabled = enabled
+        applyGardenAnimationPlayback()
+    }
+
+    #if DEBUG
+    func gardenAnimationPauseStates(for id: UUID) -> [Bool] {
+        plantPlaybacks[id, default: []].map { $0.isPaused }
+    }
+    #endif
+
+    private func applyGardenAnimationPlayback() {
+        let shouldPlay = playsGardenAnimations
         for controller in playbacks {
-            if wantsMotion && isActive && !conservesEffects { controller.resume() } else { controller.pause() }
+            if shouldPlay { controller.resume() } else { controller.pause() }
         }
+    }
+
+    private func applyMotion() {
+        applyGardenAnimationPlayback()
         for controller in visitorPlaybacks.values.flatMap({ $0 }) {
             if wantsMotion && isActive { controller.resume() } else { controller.pause() }
         }
@@ -1179,6 +1201,7 @@ struct GardenSceneView: UIViewRepresentable {
     let garden: GardenSnapshot
     let catalog: any AssetCatalogProviding
     var motionEnabled = true
+    var gardenAnimationsEnabled = true
     var active = true
     var showBounds = false
     var groundPicking = false
@@ -1198,6 +1221,7 @@ struct GardenSceneView: UIViewRepresentable {
         coordinator.renderer?.detachView()
     }
     func updateUIView(_ uiView: ARView, context: Context) {
+        renderer.setGardenAnimationsEnabled(gardenAnimationsEnabled)
         renderer.setGrowthEffects(growthEffects)
         renderer.display(garden, catalog: catalog)
         renderer.setMotionEnabled(motionEnabled)

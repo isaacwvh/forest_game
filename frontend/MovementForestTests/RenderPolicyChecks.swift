@@ -38,6 +38,16 @@ enum RenderPolicyChecks {
         policy.update(thermal: .nominal, lowPower: false, now: 90)
         policy.update(thermal: .nominal, lowPower: false, now: 120)
         try check(!policy.conservesEffects, "Recover from Low Power Mode")
+        try check(GardenRenderPolicy.playsGardenAnimations(enabled: true, motionEnabled: true, active: true,
+                                                           conservesEffects: false), "Play garden animations by default")
+        try check(!GardenRenderPolicy.playsGardenAnimations(enabled: false, motionEnabled: true, active: true,
+                                                            conservesEffects: false), "Honor the gameplay setting")
+        try check(!GardenRenderPolicy.playsGardenAnimations(enabled: true, motionEnabled: false, active: true,
+                                                            conservesEffects: false), "Honor Reduce Motion")
+        try check(!GardenRenderPolicy.playsGardenAnimations(enabled: true, motionEnabled: true, active: false,
+                                                            conservesEffects: false), "Pause inactive gardens")
+        try check(!GardenRenderPolicy.playsGardenAnimations(enabled: true, motionEnabled: true, active: true,
+                                                            conservesEffects: true), "Honor power and thermal safeguards")
         return count
     }
 }

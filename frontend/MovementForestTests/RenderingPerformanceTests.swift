@@ -6,7 +6,7 @@ import Combine
 @MainActor
 final class RenderingPerformanceTests: XCTestCase {
     func testSharedRenderingPolicy() throws {
-        XCTAssertEqual(try RenderPolicyChecks.run(), 17)
+        XCTAssertEqual(try RenderPolicyChecks.run(), 22)
     }
 
     func testNativeScaleRemainsStableAcrossMountsAndPickingUsesPoints() {

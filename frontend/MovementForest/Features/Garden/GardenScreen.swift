@@ -7,6 +7,7 @@ struct GardenScreen: View {
     var active: Bool
     @StateObject private var renderSession = GardenRenderSession()
     private var renderer: RealityGardenRenderer { renderSession.renderer }
+    @AppStorage(GardenRenderPolicy.gardenAnimationsEnabledKey) private var gardenAnimationsEnabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @State private var visible = false
@@ -20,7 +21,8 @@ struct GardenScreen: View {
             if let garden = store.garden {
                 GardenViewportLayout(compact: false) {
                     GardenSceneView(renderer: renderer, garden: garden, catalog: catalog,
-                        motionEnabled: !reduceMotion, active: active && visible && phase == .active && !presenting)
+                        motionEnabled: !reduceMotion, gardenAnimationsEnabled: gardenAnimationsEnabled,
+                        active: active && visible && phase == .active && !presenting)
                 } status: {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {

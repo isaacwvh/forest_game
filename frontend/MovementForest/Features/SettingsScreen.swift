@@ -5,6 +5,8 @@ struct SettingsScreen: View {
     @ObservedObject var activity: ActivityStore
     @ObservedObject var connection: GardenConnection
     var sampleGarden: GardenSnapshot? = nil
+    @AppStorage(GardenRenderPolicy.gardenAnimationsEnabledKey) private var gardenAnimationsEnabled = true
+
     var body: some View {
         List {
             Section {
@@ -14,6 +16,14 @@ struct SettingsScreen: View {
                     GameHelpScreen(connection: connection, catalog: catalog, sampleGarden: sampleGarden)
                 }.accessibilityIdentifier("settings.gameHelp")
                 NavigationLink("Your data") { dataInformation }
+            }
+            Section {
+                Toggle("Animate plants and items", isOn: $gardenAnimationsEnabled)
+                    .accessibilityIdentifier("settings.gardenAnimations")
+            } header: {
+                Text("Gameplay")
+            } footer: {
+                Text("Turn off to reduce rendering work in busy gardens.")
             }
             #if DEBUG || INTERNAL_TOOLS
             Section("Development") {

@@ -104,8 +104,8 @@ helpers = block(native, "    private func waitUntil") + block(native, "    priva
 tests = production + header + "\n@MainActor\nfinal class PortableVisitorTests: XCTestCase {\n" + "\n".join(methods) + helpers + "}\n"
 tests += """
 final class PortableRenderPolicyTests: XCTestCase {
-    func testFixedResolutionAndThermalRecovery() throws {
-        XCTAssertEqual(try RenderPolicyChecks.run(), 17)
+    func testRenderingPolicy() throws {
+        XCTAssertEqual(try RenderPolicyChecks.run(), 22)
     }
 }
 """
@@ -116,4 +116,4 @@ let package = Package(name: "ForestPerformanceChecks", targets: [
     .testTarget(name: "PerformanceTests", path: "Tests/PerformanceTests")
 ])
 ''', encoding="utf-8")
-print(f"Prepared {len(methods)} actual visitor scenarios and 17 shared render-policy assertions in {OUT} (no Apple SDK coverage).")
+print(f"Prepared {len(methods)} actual visitor scenarios and 22 shared render-policy assertions in {OUT} (no Apple SDK coverage).")

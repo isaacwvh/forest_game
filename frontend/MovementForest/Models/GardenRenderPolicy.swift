@@ -2,6 +2,7 @@ import Foundation
 
 /// Rendering choices only. Never changes game time, requests, rewards or input.
 struct GardenRenderPolicy {
+    static let gardenAnimationsEnabledKey = "gardenAnimationsEnabled"
     static let scaleMultiplier = 0.85
     static let recoverySeconds: TimeInterval = 30
 
@@ -11,6 +12,10 @@ struct GardenRenderPolicy {
 
     static func renderScale(nativeScale: Double) -> Double {
         nativeScale * scaleMultiplier
+    }
+
+    static func playsGardenAnimations(enabled: Bool, motionEnabled: Bool, active: Bool, conservesEffects: Bool) -> Bool {
+        enabled && motionEnabled && active && !conservesEffects
     }
 
     /// Require a continuous cool interval before restoring optional GPU work.
