@@ -181,6 +181,18 @@ struct ActivitySyncRequest: Codable {
     var workouts: [WorkoutUpload]? = nil
 }
 
+enum ActivityReceiptMode: String, Codable {
+    case compact, foreground
+}
+
+struct ActivityObservation: Encodable {
+    let deviceId: UUID
+    let gameTimezone: String
+    let days: [ActivityDayUpload]
+    let workoutsAvailable: Bool
+    let workouts: [WorkoutUpload]
+}
+
 struct APIActivityEnrolment: Codable {
     let requestId: UUID
     let device: APIActivityDevice
@@ -214,14 +226,19 @@ struct APIActivitySyncResult: Codable {
     let requestId: UUID
     let acceptedAt: Date
     let device: APIActivityDevice
-    let days: [APIActivityDayResult]
-    let garden: APIGarden
+    let days: [APIActivityDayResult]?
+    let garden: APIGarden?
     let activitySteps: String
     let firstMaturityCount: Int64
     let recapId: UUID?
     var progression: APIAccountProgression? = nil
     var wallet: APIAccountWallet? = nil
     var activityMetrics: [String: String]? = nil
+    var gardenId: UUID? = nil
+    var replayed: Bool? = nil
+    var baseGardenStateVersion: Int64? = nil
+    var recap: APIRewardRecap? = nil
+    var hasOtherPendingRecaps: Bool? = nil
 }
 
 struct APIRewardRecap: Codable, Identifiable {

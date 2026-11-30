@@ -95,7 +95,7 @@ final class AppResumeCoordinator: ObservableObject {
         resetConnection(); handledSyncID = sync.id
         operation = Task {
             guard !Task.isCancelled else { return false }
-            return await sync.synchronize()
+            return await sync.synchronize(skipUnchanged: true)
         }
         LifecycleDiagnostics.event("resume requested sync=\(sync.id)")
         return operation

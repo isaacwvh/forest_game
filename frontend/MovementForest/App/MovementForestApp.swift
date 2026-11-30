@@ -118,6 +118,16 @@ struct RootView: View {
     private func sceneChanged(to value: ScenePhase) {
         // Use the event value. The callback's captured environment can still
         // describe the preceding scene phase during the transition.
+        connection.setForeground(value == .active)
+        if value == .active, let catalog = container.catalog,
+           !ProcessInfo.processInfo.arguments.contains("--fixture-health"),
+           !ProcessInfo.processInfo.arguments.contains("--fixture-garden") {
+            Task { await connection.resumeForeground(assets: catalog) }
+        } else if value == .background, let catalog = container.catalog,
+                  !ProcessInfo.processInfo.arguments.contains("--fixture-health"),
+                  !ProcessInfo.processInfo.arguments.contains("--fixture-garden") {
+            Task { await connection.resumeBackground(assets: catalog) }
+        }
         if resume.sceneChanged(to: value, recap: entryRecap) { presentEntryIfReady() }
     }
 
@@ -278,6 +288,7 @@ struct RootView: View {
                 .task {
                     // Initialize once, before suspension. Never replay an old
                     // environment snapshot after authentication finishes.
+                    if !resume.hasSceneEvent { connection.setForeground(phase == .active) }
                     if resume.initializeSceneIfNeeded(to: phase, recap: entryRecap) { presentEntryIfReady() }
                     if container.garden.garden == nil { await container.garden.load() }
                     #if DEBUG
@@ -286,7 +297,8 @@ struct RootView: View {
                         return
                     }
                     #endif
-                    if !ProcessInfo.processInfo.arguments.contains("--fixture-health") {
+                    if !ProcessInfo.processInfo.arguments.contains("--fixture-health"),
+                       phase != .inactive || connection.authentication == nil {
                         await container.connection.restore(assets: catalog)
                     }
                     presentEntryIfReady()

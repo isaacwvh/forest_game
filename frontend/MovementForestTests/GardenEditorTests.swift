@@ -50,7 +50,7 @@ extension GardenEditorTests {
         XCTAssertEqual(skill.recipientPlantIds.count, 2)
         XCTAssertEqual(fixture.inventory.plants.first?.growthStage, .adult)
         XCTAssertEqual(fixture.inventory.plants.first?.gardenSkills?.first?.name, "Sleeping Dew")
-        XCTAssertEqual(fixture.syncResult.garden.plants.first(where: { $0.speciesId == "oak" })?.growthMicroUnits, "10400000")
+        XCTAssertEqual(fixture.syncResult.garden?.plants.first(where: { $0.speciesId == "oak" })?.growthMicroUnits, "10400000")
         let rendered = try fixture.plantedGarden.rendered(catalogue: fixture.catalogue, assets: BundleAssetCatalog())
         XCTAssertEqual(rendered.plants.count, 2)
         let cached = try JSONDecoder().decode(APIGarden.self, from: JSONEncoder().encode(fixture.plantedGarden))

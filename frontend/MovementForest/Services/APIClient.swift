@@ -176,8 +176,15 @@ protocol ActivityServing {
     func activityStatus() async throws -> APIActivityStatus
     func enrol(body: Data) async throws -> APIActivityEnrolment
     func sync(body: Data) async throws -> APIActivitySyncResult
+    func sync(body: Data, receipt: ActivityReceiptMode?) async throws -> APIActivitySyncResult
     func recaps(after: UUID?) async throws -> APIRewardRecaps
     func acknowledge(recap: UUID, body: Data) async throws -> APIRecapAcknowledgement
+}
+
+extension ActivityServing {
+    func sync(body: Data, receipt: ActivityReceiptMode?) async throws -> APIActivitySyncResult {
+        try await sync(body: body)
+    }
 }
 
 struct APIActivityRepository: ActivityServing {
@@ -188,7 +195,11 @@ struct APIActivityRepository: ActivityServing {
         try await client.request("v1/activity/enrolments", method: "POST", body: body)
     }
     func sync(body: Data) async throws -> APIActivitySyncResult {
-        try await client.request("v1/activity/sync", method: "POST", body: body)
+        try await sync(body: body, receipt: nil)
+    }
+    func sync(body: Data, receipt: ActivityReceiptMode?) async throws -> APIActivitySyncResult {
+        let query = receipt.map { [URLQueryItem(name: "receipt", value: $0.rawValue)] } ?? []
+        return try await client.request("v1/activity/sync", method: "POST", body: body, query: query)
     }
     func recaps(after: UUID?) async throws -> APIRewardRecaps {
         var query = [URLQueryItem(name: "limit", value: "100")]

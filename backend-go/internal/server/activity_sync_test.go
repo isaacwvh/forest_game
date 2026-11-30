@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,93 @@ func TestActivitySyncKeepsReferenceRequestDigest(t *testing.T) {
 	// The reference value comes from SyncActivity and services.request_hash.
 	if err != nil || input.digest != "8b5433197ba18c22dc9b73e371659f723ba84583f45648738ea13e4e63ef048b" {
 		t.Fatal(input.digest, err)
+	}
+}
+
+func TestActivityReceiptModesPreserveCreditAndRecovery(t *testing.T) {
+	pool := localDatabase(t)
+	dev, err := DevelopmentVerifier("test", "activity-receipt-development-key-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second).Add(time.Second)
+	var clock atomic.Int64
+	clock.Store(now.Unix())
+	app := &Server{Pool: pool, Auth: dev, Environment: "test", visitorClock: func() time.Time { return time.Unix(clock.Load(), 0).UTC() }}
+	api := httptest.NewServer(app.Handler())
+	t.Cleanup(api.Close)
+	token, err := dev.IssueDevelopmentToken("activity-receipt-modes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path string, body any, status int) map[string]any {
+		t.Helper()
+		reply, _ := testCall(t, api, method, path, token, body, gardenHeaders, status)
+		return reply
+	}
+	account := call("POST", "/v1/accounts/bootstrap", map[string]string{
+		"requestId": uuid.NewString(), "gameTimezone": "UTC",
+	}, 200)
+	plant := account["starterPlantId"]
+	call("POST", "/v1/me/garden/edits", map[string]any{
+		"requestId": uuid.NewString(), "expectedLayoutVersion": 0, "catalogVersion": "development-woodland-v2",
+		"actions": []map[string]any{{"action": "plant", "plantId": plant, "x": 2, "y": 2, "rotationDegrees": 0}},
+	}, 200)
+	installation := uuid.NewString()
+	device := call("POST", "/v1/activity/enrolments", map[string]any{
+		"requestId": uuid.NewString(), "installationId": installation, "observedAt": now.Format(time.RFC3339Nano), "steps": 1000,
+	}, 200)["device"].(map[string]any)
+	body := func(steps int) map[string]any {
+		now = now.Add(time.Second)
+		clock.Store(now.Unix())
+		return map[string]any{"requestId": uuid.NewString(), "installationId": installation, "deviceId": device["deviceId"],
+			"observedAt": now.Format(time.RFC3339Nano), "days": []map[string]any{{"gameDate": now.Format(time.DateOnly), "steps": steps}}}
+	}
+	const path = "/v1/activity/sync"
+	upload := body(2000)
+	compact := call("POST", path+"?receipt=compact", upload, 200)
+	if compact["garden"] != nil || compact["days"] != nil || compact["recap"] != nil ||
+		compact["recapId"] == nil || compact["activitySteps"] != "1000" || compact["replayed"] != false {
+		t.Fatal(compact)
+	}
+	garden := call("GET", "/v1/me/garden", nil, 200)
+	if compact["gardenId"] != garden["gardenId"] ||
+		garden["plants"].([]any)[0].(map[string]any)["growthMicroUnits"] != "10000000" {
+		t.Fatal(garden)
+	}
+	replay := call("POST", path+"?receipt=compact", upload, 200)
+	if replay["replayed"] != true {
+		t.Fatal(replay)
+	}
+	replay["replayed"] = false
+	if !reflect.DeepEqual(replay, compact) {
+		t.Fatal("compact replay changed credited facts", replay)
+	}
+	legacy := call("POST", path, upload, 200)["recovery"].(map[string]any)
+	if legacy["outcome"].(map[string]any)["recapId"] != compact["recapId"] {
+		t.Fatal(legacy)
+	}
+	changed := body(3000)
+	foreground := call("POST", path+"?receipt=foreground", changed, 200)
+	if foreground["baseGardenStateVersion"] != garden["stateVersion"] || foreground["hasOtherPendingRecaps"] != true ||
+		foreground["replayed"] != false || foreground["activitySteps"] != "2000" ||
+		foreground["recap"].(map[string]any)["recapId"] != foreground["recapId"] {
+		t.Fatal(foreground)
+	}
+	if retry := call("POST", path+"?receipt=foreground", changed, 200); retry["replayed"] != true {
+		t.Fatal(retry)
+	}
+	recaps := call("GET", "/v1/me/reward-recaps", nil, 200)["recaps"].([]any)
+	if len(recaps) != 2 || !slices.ContainsFunc(recaps, func(value any) bool { return reflect.DeepEqual(value, foreground["recap"]) }) {
+		t.Fatal(recaps)
+	}
+	for _, value := range recaps {
+		id := value.(map[string]any)["recapId"].(string)
+		call("POST", "/v1/reward-recaps/"+id+"/ack", map[string]string{"requestId": uuid.NewString()}, 200)
+	}
+	quiet := call("POST", path+"?receipt=foreground", body(3000), 200)
+	if quiet["recap"] != nil || quiet["recapId"] != nil || quiet["hasOtherPendingRecaps"] != false {
+		t.Fatal(quiet)
 	}
 }
 

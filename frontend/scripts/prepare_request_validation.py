@@ -160,10 +160,44 @@ source += "}\n"
 strategy_tests = read("MovementForestTests/GardenStrategyTests.swift")
 source += block(strategy_tests, "final class GardenStrategyTests:")
 wire = read("MovementForest/Models/ActivityAPIModels.swift")
-source += (
-    wire[wire.index("enum ActivityWire") : wire.index("    static func gameDate")]
-    + "}\n"
-)
+source += wire[wire.index("enum ActivityWire") : wire.index("struct BootstrapAccountRequest:")]
+account = read("MovementForest/Models/AccountSummaryModels.swift")
+source += block(account, "struct APIAccountProgression:") + block(account, "struct APIAccountWallet:")
+source += api[api.index("@MainActor\nprotocol ActivityServing") : api.index("struct APIActivityRepository:")]
+source += disk[disk.index("struct PendingActivityOperation:") : disk.index("enum InstallationIdentity")]
+expedition = read("MovementForest/Models/ExpeditionModels.swift")
+for marker in ["struct ExpeditionCoverage:", "struct ExpeditionEvidenceDay:", "struct ExpeditionHealthEvidence"]:
+    source += block(expedition, marker)
+for file in [
+    "MovementForest/Models/ActivityModels.swift",
+    "MovementForest/Services/Health/HealthDataProvider.swift",
+    "MovementForest/Services/ActivitySyncCoordinator.swift",
+]:
+    source += read(file).replace("import Combine\n", "").replace("import CryptoKit\n", "")
+source += '\nenum LifecycleDiagnostics { static func event(_ message: String) {} }\n'
+activity = read("MovementForestTests/ActivitySyncTests.swift")
+activity_start = activity.index("private struct ActivityContract:")
+activity_end = activity.index("@MainActor\nfinal class ActivitySyncTests")
+source += fixtures(activity[activity_start:activity_end])
+selected_activity = [
+    "testBackgroundSyncUsesCompactReceiptAndSkipsConfirmedObservationAcrossRelaunch",
+    "testBackgroundReplayPreservesRequestBytesAndMode",
+    "testForegroundReceiptSuppliesRecapAndMembershipDoesNotReadRecapList",
+    "testForegroundUnchangedObservationStillShowsSavedBackgroundRecap",
+    "testNoUploadOrHealthReadBeforeSeparateOptIn",
+    "testLostResponseRelaunchRetriesIdenticalBytes",
+    "testOtherInstallationRequiresExplicitReplacement",
+    "testOfflineCaptureSavesNewCumulativeObservationWithoutLocalGrowth",
+    "testConcurrentSyncTriggersCoalesce",
+    "testRecapAcknowledgementNeverChangesGrowth",
+    "testLogoutDuringSyncRetainsTheOriginalJournalAndIgnoresLateGrowth",
+]
+source += "@MainActor\nfinal class PortableActivitySyncTests: XCTestCase {\n"
+for name in ["health", "editor", "coordinator", "activitySnapshot"]:
+    source += block(activity, "    private func " + name + "(")
+for name in selected_activity:
+    source += block(activity, "    func " + name + "(")
+source += "}\n"
 source += block(
     read("MovementForest/Services/AppResumeCoordinator.swift"), "enum LifecycleClock"
 )
@@ -224,6 +258,6 @@ final class GoRecoveryWireTests: XCTestCase {
 )
 print(
     "Prepared",
-    len(selected) + len(selected_collection) + 6,
-    "actual native editor/collection/strategy regressions with platform interfaces.",
+    len(selected) + len(selected_collection) + len(selected_activity) + 6,
+    "actual native editor, collection, strategy, and activity regressions with platform interfaces.",
 )

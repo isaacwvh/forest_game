@@ -95,6 +95,9 @@ final class GardenConnection: ObservableObject {
     @Published private(set) var updatingProfile = false
     private let defaults: UserDefaults
     private var restored = false
+    private var foreground = true
+    private var backgroundActivity: ActivitySyncCoordinator?
+    private var backgroundExpeditions: ExpeditionCoordinator?
     private var health: ActivityStore?
     private var pendingClient: APIClient?
     private var homeAttentionClient: APIClient?
@@ -152,6 +155,23 @@ final class GardenConnection: ObservableObject {
     }
 
     func configureHealth(_ health: ActivityStore) { self.health = health }
+    func setForeground(_ value: Bool) {
+        foreground = value
+        activitySync?.setForeground(value)
+    }
+
+    func resumeForeground(assets: any AssetCatalogProviding) async {
+        guard foreground, authentication != nil, activitySync == nil else { return }
+        if !restored { await restore(assets: assets); return }
+        await connectManaged(assets: assets, restoreCache: editor == nil)
+    }
+
+    func resumeBackground(assets: any AssetCatalogProviding) async {
+        guard !foreground, authentication != nil else { return }
+        if !restored { await restore(assets: assets); return }
+        await restoreBackgroundActivity(assets: assets)
+    }
+
     var busy: Bool { connecting || switching || updatingProfile || editor?.connectionBusy == true || activitySync?.busy == true }
 
     func restore(assets: any AssetCatalogProviding) async {
@@ -166,10 +186,14 @@ final class GardenConnection: ObservableObject {
                 }
                 if authentication.user == nil || authentication.recoveringPassword { self.titleVisible = true }
                 guard authentication.user != nil, !authentication.recoveringPassword else { return }
-                Task { await self.connectManaged(assets: assets) }
+                Task {
+                    if self.foreground { await self.connectManaged(assets: assets) }
+                    else { await self.restoreBackgroundActivity(assets: assets) }
+                }
             }
             authentication.start()
-            await connectManaged(assets: assets, restoreCache: true)
+            if foreground { await connectManaged(assets: assets, restoreCache: true) }
+            else { await restoreBackgroundActivity(assets: assets) }
             return
         }
         guard configurationIssue == nil else { status = configurationIssue; return }
@@ -250,6 +274,8 @@ final class GardenConnection: ObservableObject {
     }
 
     private func detachManaged() {
+        backgroundActivity?.deactivate(); backgroundActivity = nil
+        backgroundExpeditions?.deactivate(); backgroundExpeditions = nil
         accountSummary?.deactivate(); accountSummary = nil; accountSummaryUpdates = nil; clearLevelUps()
         collection?.deactivate(); collection = nil; collectionUpdates = nil
         visitors?.deactivate(); visitors = nil; visitorUpdates = nil
@@ -490,6 +516,33 @@ final class GardenConnection: ObservableObject {
         } else { await auth.handleCallback(url) }
     }
 
+    private func restoreBackgroundActivity(assets: any AssetCatalogProviding) async {
+        guard !foreground, !connecting, backgroundActivity == nil, activitySync == nil, let health,
+              health.hasRequestedAccess, let auth = authentication, !auth.recoveringPassword, !auth.restoreUnavailable,
+              let tokens = try? auth.scopedTokens(),
+              let data = defaults.data(forKey: "supabase.gameProfile.v1"),
+              let saved = try? JSONDecoder().decode(ManagedProfile.self, from: data),
+              saved.identity == tokens.identity, saved.server == auth.configuration.apiURL.absoluteString,
+              let installation = try? InstallationIdentity.load(disk: disk),
+              let state = try? ActivityJournalStore(disk: disk).load(server: saved.server, user: saved.profile.userId),
+              state.enabled else { return }
+        let client = APIClient(baseURL: auth.configuration.apiURL, tokens: tokens)
+        let cached = GardenEditorStore(profile: saved.profile, service: APIGardenRepository(client: client),
+                                       assets: assets, cache: disk)
+        await cached.start(refreshRemote: false)
+        guard !foreground, !connecting, backgroundActivity == nil, activitySync == nil,
+              cached.confirmed != nil, (try? tokens.validate()) != nil else { return }
+        managedTokens?.invalidate(); managedTokens = tokens
+        let sync = ActivitySyncCoordinator(editor: cached, health: health, service: APIActivityRepository(client: client),
+                                             installationID: installation, foreground: false)
+        backgroundActivity = sync
+        let expedition = ExpeditionCoordinator(client: client, user: saved.profile.userId, disk: disk,
+                                                health: health, activity: sync, collection: nil)
+        backgroundExpeditions = expedition
+        sync.onBackgroundExpeditionRecovery = { [weak expedition] in await expedition?.recoverBackgroundEvidence() }
+        _ = await sync.synchronize(background: true, skipUnchanged: true)
+    }
+
     func connectManaged(assets: any AssetCatalogProviding, restoreCache: Bool = false) async {
         guard let auth = authentication, auth.user != nil, !auth.recoveringPassword, !connecting else { return }
         if let tokens = managedTokens, (try? tokens.validate()) != nil,
@@ -502,6 +555,12 @@ final class GardenConnection: ObservableObject {
             LifecycleDiagnostics.event("connection ended id=\(operation)")
         }
         do {
+            if let backgroundActivity {
+                await backgroundActivity.finishBackgroundWork()
+                guard managedGeneration == operation else { return }
+                backgroundActivity.deactivate(); self.backgroundActivity = nil
+                backgroundExpeditions?.deactivate(); backgroundExpeditions = nil
+            }
             let tokens = try auth.scopedTokens()
             managedTokens?.invalidate(); managedTokens = tokens
             managedProfileVerified = false
@@ -548,7 +607,9 @@ final class GardenConnection: ObservableObject {
             await store.start(snapshot: initialSnapshot)
             LifecycleDiagnostics.event("garden bootstrap ended id=\(operation)")
             guard managedGeneration == operation else { store.deactivate(); return }
-            installActivity(client: client, store: store)
+            let entryVersion = initialSnapshot?.garden.stateVersion
+            installActivity(client: client, store: store,
+                            initialGardenVersion: entryVersion == store.confirmed?.stateVersion ? entryVersion : nil)
             guard managedGeneration == operation else { return }
             status = nil
             // A verified restored account can enter immediately. A separately
@@ -642,7 +703,8 @@ final class GardenConnection: ObservableObject {
         }
     }
 
-    private func installActivity(client: APIClient, store: GardenEditorStore, visitorsEnabled: Bool = true) {
+    private func installActivity(client: APIClient, store: GardenEditorStore, visitorsEnabled: Bool = true,
+                                 initialGardenVersion: Int64? = nil) {
         compactHomeAttention = nil
         homeAttentionReceipt = nil
         homeAttentionRequest = nil
@@ -723,7 +785,8 @@ final class GardenConnection: ObservableObject {
         do {
             let coordinator = ActivitySyncCoordinator(editor: store, health: health,
                                                        service: APIActivityRepository(client: client),
-                                                       installationID: try InstallationIdentity.load(disk: disk))
+                                                       installationID: try InstallationIdentity.load(disk: disk),
+                                                       foreground: foreground, initialGardenVersion: initialGardenVersion)
             activitySync = coordinator
             expeditions?.deactivate()
             let expedition = ExpeditionCoordinator(client: client, user: store.profile.userId,
@@ -733,6 +796,7 @@ final class GardenConnection: ObservableObject {
             coordinator.onExpeditionRefresh = { [weak expedition] in
                 Task { await expedition?.recoverEvidence() }
             }
+            coordinator.onBackgroundExpeditionRecovery = { [weak expedition] in await expedition?.recoverBackgroundEvidence() }
             if visitorsEnabled {
                 coordinator.onAccountProgression = { [weak summary] progression, wallet in
                     summary?.receive(progression: progression, wallet: wallet)

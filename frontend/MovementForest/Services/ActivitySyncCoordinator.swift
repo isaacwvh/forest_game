@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CryptoKit
 
 @MainActor
 final class ActivitySyncCoordinator: ObservableObject {
@@ -16,6 +17,7 @@ final class ActivitySyncCoordinator: ObservableObject {
     let installationID: UUID
     var onConfirmedGrowth: (() -> Void)?
     var onExpeditionRefresh: (() -> Void)?
+    var onBackgroundExpeditionRecovery: (() async -> Void)?
     var onAccountProgression: ((APIAccountProgression?, APIAccountWallet?) -> Void)?
     private let editor: GardenEditorStore
     private let health: ActivityStore
@@ -23,14 +25,23 @@ final class ActivitySyncCoordinator: ObservableObject {
     private let journal: any ActivityJournalPersisting
     private var saved = ActivityJournalState()
     private var running: Task<Bool, Never>?
+    private var runningInBackground = false
+    private var observerSync: Task<Void, Never>?
+    private var foreground: Bool
+    private var acceptingHealthChanges = true
+    private var backgroundGrowthPending = false
+    private var initialGardenVersion: Int64?
     private var runID: UUID?
     private var presentationSuppressedRun: UUID?
     private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var active = true
 
     init(editor: GardenEditorStore, health: ActivityStore, service: any ActivityServing,
-         installationID: UUID, journal: (any ActivityJournalPersisting)? = nil) {
+         installationID: UUID, journal: (any ActivityJournalPersisting)? = nil,
+         foreground: Bool = true, initialGardenVersion: Int64? = nil) {
         self.editor = editor; self.health = health; self.service = service
+        self.foreground = foreground
+        self.initialGardenVersion = initialGardenVersion
         let resolvedJournal = journal ?? ActivityJournalStore()
         self.installationID = installationID; self.journal = resolvedJournal
         do {
@@ -63,6 +74,7 @@ final class ActivitySyncCoordinator: ObservableObject {
 
     func deactivate() {
         active = false
+        observerSync?.cancel()
         presentationRecaps = []
         editor.prepareMembershipChange = nil; editor.reconcileActivity = nil
         finishWaiters(false)
@@ -97,20 +109,42 @@ final class ActivitySyncCoordinator: ObservableObject {
 
     private func observeHealthChanges() {
         health.provider.observeChanges { [weak self] in
-            guard let self = self, self.active, self.enabled else { return }
-            _ = await self.synchronize()
+            guard let self, self.active, self.enabled, self.acceptingHealthChanges else { return }
+            if self.observerSync == nil {
+                self.observerSync = Task { [weak self] in
+                    do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+                    guard let self else { return }
+                    self.observerSync = nil
+                    guard self.active, self.enabled, self.acceptingHealthChanges else { return }
+                    _ = await self.synchronize(background: !self.foreground, skipUnchanged: true)
+                }
+            }
+            await self.observerSync?.value
         }
+    }
+
+    func setForeground(_ value: Bool) {
+        foreground = value
+        if !value { initialGardenVersion = nil }
+    }
+
+    func finishBackgroundWork() async {
+        acceptingHealthChanges = false
+        observerSync?.cancel(); observerSync = nil
+        _ = await running?.value
     }
 
     /// Coalesces foreground/manual calls. A membership preflight waits for the
     /// existing pass, then takes a fresh observation before allowing the edit.
     @discardableResult
-    func synchronize(beforeMembershipChange: Bool = false, replacingDevice: Bool = false) async -> Bool {
+    func synchronize(beforeMembershipChange: Bool = false, replacingDevice: Bool = false,
+                     background: Bool = false, skipUnchanged: Bool = false) async -> Bool {
         guard active, !Task.isCancelled, !recoveryLocked, !(busy && running == nil) else { return false }
         while running != nil {
+            let needsForeground = !background && runningInBackground
             let result = await waitForRun()
-            if !beforeMembershipChange { return result }
-            guard result, active, !Task.isCancelled else { return false }
+            if !beforeMembershipChange && !needsForeground { return result }
+            guard (result || needsForeground), active, !Task.isCancelled else { return false }
         }
         // A locally disabled uploader has no observations to flush before a
         // membership edit. The edit transaction still checks ownership, layout,
@@ -120,9 +154,15 @@ final class ActivitySyncCoordinator: ObservableObject {
             return true
         }
         let id = UUID(); runID = id
+        runningInBackground = background
         LifecycleDiagnostics.event("sync started run=\(id)")
         running = Task {
-            let result = await self.run(replacingDevice: replacingDevice, beforeMembershipChange: beforeMembershipChange)
+            let result: Bool
+            if background { result = await self.runInBackground() }
+            else {
+                result = await self.run(replacingDevice: replacingDevice, beforeMembershipChange: beforeMembershipChange,
+                                        skipUnchanged: skipUnchanged)
+            }
             if self.runID == id {
                 self.running = nil; self.runID = nil
                 self.finishWaiters(result)
@@ -152,7 +192,31 @@ final class ActivitySyncCoordinator: ObservableObject {
         pending.forEach { $0.resume(returning: result) }
     }
 
-    private func run(replacingDevice: Bool, beforeMembershipChange: Bool) async -> Bool {
+    private func runInBackground() async -> Bool {
+        guard acceptingHealthChanges, enabled, canUpload, health.hasRequestedAccess,
+              editor.pending == nil, editor.confirmed != nil, !editor.recoveryLocked,
+              status?.gameTimezone == editor.profile.gameTimezone,
+              status?.device?.installationId == installationID,
+              editor.beginActivityOperation() else { return false }
+        busy = true
+        defer { editor.endActivityOperation(); busy = false; updateEditingGate() }
+        do {
+            try await drain(quiet: true)
+            guard active, enabled, status?.device?.installationId == installationID else { return true }
+            let observation = try await observe()
+            try enqueueSync(observation, mode: .compact, skipUnchanged: true)
+            try await drain(quiet: true)
+            if active, acceptingHealthChanges { await onBackgroundExpeditionRecovery?() }
+            return active
+        } catch {
+            if active, !(error is CancellationError) {
+                PlayerMessage.recordFailure("Background activity", error, scope: editor.diagnosticScope)
+            }
+            return false
+        }
+    }
+
+    private func run(replacingDevice: Bool, beforeMembershipChange: Bool, skipUnchanged: Bool) async -> Bool {
         guard active else { return false }
         busy = true
         defer { busy = false; updateEditingGate() }
@@ -163,6 +227,12 @@ final class ActivitySyncCoordinator: ObservableObject {
         }
         defer { editor.endActivityOperation() }
         var observedActivity = false
+        var accepted: AcceptedActivity?
+        let canReuseEntrySnapshot = skipUnchanged && initialGardenVersion != nil &&
+            initialGardenVersion == editor.confirmed?.stateVersion && saved.operations.isEmpty &&
+            editor.state == .ready && !editor.showingCached
+        initialGardenVersion = nil
+        var skippedObservation = false
         do {
             if !saved.operations.isEmpty {
                 guard enabled || saved.operations.allSatisfy({ $0.kind == .acknowledgement }) else {
@@ -171,7 +241,8 @@ final class ActivitySyncCoordinator: ObservableObject {
                 }
                 try await drain()
             }
-            try await refreshStatus()
+            let loadedStatus = replacingDevice || !canReuseStatus
+            if loadedStatus { try await refreshStatus() }
             guard active else { return false }
             if enabled {
                 guard canUpload, health.hasRequestedAccess else {
@@ -200,10 +271,14 @@ final class ActivitySyncCoordinator: ObservableObject {
                     try await drain()
                     try await refreshStatus()
                 } else {
-                    try enqueueSync(observation)
-                    if let receipt = try await drain(), !beforeMembershipChange {
-                        if !(try applyFreshStatus(from: receipt)) { try await refreshStatus() }
-                    } else {
+                    try enqueueSync(observation, mode: .foreground, skipUnchanged: skipUnchanged)
+                    skippedObservation = saved.operations.isEmpty
+                    accepted = try await drain()
+                    if let receipt = accepted?.receipt, !(try applyFreshStatus(from: receipt)) {
+                        try await refreshStatus()
+                    } else if skippedObservation && !loadedStatus {
+                        // A foreground check still reconciles wallet and device
+                        // changes from another client when there was no upload.
                         try await refreshStatus()
                     }
                 }
@@ -216,8 +291,21 @@ final class ActivitySyncCoordinator: ObservableObject {
                     message += " Some workout records could not be uploaded; other readable activity was synced."
                 }
             } else { message = "Activity sync is off. Your confirmed garden is up to date." }
-            await editor.refresh()
-            try await loadRecaps()
+            if accepted?.gardenCurrent != true && !(canReuseEntrySnapshot && skippedObservation) {
+                await editor.refresh()
+            }
+            if backgroundGrowthPending {
+                backgroundGrowthPending = false
+                onConfirmedGrowth?()
+                onAccountProgression?(status?.progression, status?.wallet)
+            }
+            if !beforeMembershipChange {
+                if let receipt = accepted?.receipt, receipt.replayed == false,
+                   receipt.hasOtherPendingRecaps == false,
+                   receipt.recap?.id == receipt.recapId {
+                    cacheRecaps(receipt.recap.map { [$0] } ?? [])
+                } else { try await loadRecaps() }
+            }
             onExpeditionRefresh?()
             return !editor.showingCached && editor.state == .ready
         } catch {
@@ -252,7 +340,20 @@ final class ActivitySyncCoordinator: ObservableObject {
         }
     }
 
+    private var canReuseStatus: Bool {
+        guard let status, status.gameTimezone == editor.profile.gameTimezone,
+              let zone = TimeZone(identifier: status.gameTimezone),
+              status.device?.installationId == installationID, status.device?.ready == true else { return false }
+        return ActivityWire.gameDate(status.serverTime, timeZone: zone) == ActivityWire.gameDate(Date(), timeZone: zone)
+    }
+
     private func applyFreshStatus(from receipt: APIActivitySyncResult) throws -> Bool {
+        guard let status = freshStatus(from: receipt) else { return false }
+        var next = saved; next.status = status; try save(next)
+        return true
+    }
+
+    private func freshStatus(from receipt: APIActivitySyncResult) -> APIActivityStatus? {
         guard let previous = status, let priorDevice = previous.device,
               let progression = receipt.progression, let wallet = receipt.wallet,
               let metrics = receipt.activityMetrics,
@@ -260,15 +361,12 @@ final class ActivitySyncCoordinator: ObservableObject {
               priorDevice.deviceId == receipt.device.deviceId,
               receipt.device.installationId == installationID,
               progression.version >= (previous.progression?.version ?? 0),
-              wallet.economyVersion >= (previous.wallet?.economyVersion ?? 0) else { return false }
-        var next = saved
-        next.status = APIActivityStatus(serverTime: receipt.acceptedAt, gameTimezone: previous.gameTimezone,
+              wallet.economyVersion >= (previous.wallet?.economyVersion ?? 0) else { return nil }
+        return APIActivityStatus(serverTime: receipt.acceptedAt, gameTimezone: previous.gameTimezone,
             supportedMetrics: previous.supportedMetrics, reconciliationDays: previous.reconciliationDays,
             queuedUploadMaxAgeDays: previous.queuedUploadMaxAgeDays, device: receipt.device,
             activitySteps: receipt.activitySteps, firstMaturityCount: receipt.firstMaturityCount,
             lastSyncAt: progression.lastSyncAt, activityMetrics: metrics, progression: progression, wallet: wallet)
-        try save(next)
-        return true
     }
 
     private func refreshStatus() async throws {
@@ -326,7 +424,8 @@ final class ActivitySyncCoordinator: ObservableObject {
                            omittedWorkouts: readableWorkouts ? report.workouts.count - workouts.count : 0)
     }
 
-    private func enqueueSync(_ observation: Observation) throws {
+    private func enqueueSync(_ observation: Observation, mode: ActivityReceiptMode? = nil,
+                             skipUnchanged: Bool = false) throws {
         guard let device = status?.device, device.installationId == installationID else {
             throw ForestError.invalidData("This iPhone is not the active activity device.")
         }
@@ -344,6 +443,18 @@ final class ActivitySyncCoordinator: ObservableObject {
             chunks[chunks.count - 1].append(workout)
             segmentCount += workout.segments.count
         }
+        // One accepted request proves the whole observation was recorded.
+        // Larger observations keep their existing independent batch recovery.
+        var fingerprint: String?
+        if chunks.count == 1, device.ready, days.last?.steps != nil, observation.omittedWorkouts == 0,
+           let timezone = status?.gameTimezone {
+            let normalized = ActivityObservation(deviceId: device.deviceId, gameTimezone: timezone,
+                days: days, workoutsAvailable: observation.workoutsAvailable,
+                workouts: chunks[0].sorted { $0.workoutId.uuidString < $1.workoutId.uuidString })
+            let data = try ActivityWire.encoder().encode(normalized)
+            fingerprint = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            if skipUnchanged, fingerprint == saved.lastConfirmedObservation { return }
+        }
         for chunk in chunks {
             if let last = saved.operations.last, last.kind == .sync,
                let request = try? ActivityWire.decoder().decode(ActivitySyncRequest.self, from: last.body),
@@ -354,7 +465,8 @@ final class ActivitySyncCoordinator: ObservableObject {
                                               deviceId: device.deviceId, observedAt: observation.observedAt, days: days)
             request.workoutsAvailable = observation.workoutsAvailable ? true : nil
             request.workouts = chunk.isEmpty ? nil : chunk
-            try enqueue(.init(id: request.requestId, kind: .sync, body: ActivityWire.encoder().encode(request), recapID: nil))
+            try enqueue(.init(id: request.requestId, kind: .sync, body: ActivityWire.encoder().encode(request),
+                              recapID: nil, receiptMode: mode, observationFingerprint: fingerprint))
         }
     }
 
@@ -372,12 +484,19 @@ final class ActivitySyncCoordinator: ObservableObject {
         catch { message += " A new observation could not be saved; existing requests are retained." }
     }
 
+    private struct AcceptedActivity {
+        let receipt: APIActivitySyncResult
+        let gardenCurrent: Bool
+    }
+
     @discardableResult
-    private func drain(acknowledgementsOnly: Bool = false) async throws -> APIActivitySyncResult? {
-        var syncReceipt: APIActivitySyncResult?
+    private func drain(acknowledgementsOnly: Bool = false, quiet: Bool = false) async throws -> AcceptedActivity? {
+        var syncReceipt: AcceptedActivity?
         while let operation = saved.operations.first {
             if acknowledgementsOnly && operation.kind != .acknowledgement { return syncReceipt }
             guard active else { throw CancellationError() }
+            var confirmedObservation: String?
+            var confirmedStatus: APIActivityStatus?
             do {
                 DiagnosticHistory.shared.record("Activity", "sending \(operation.kind.rawValue)", requestID: operation.id.uuidString, scope: editor.diagnosticScope)
                 switch operation.kind {
@@ -387,16 +506,31 @@ final class ActivitySyncCoordinator: ObservableObject {
                     guard active else { throw CancellationError() }
                     guard result.requestId == operation.id else { throw ForestError.invalidData("Unexpected enrolment receipt.") }
                 case .sync:
-                    let result = try await service.sync(body: operation.body)
+                    let result = try await service.sync(body: operation.body, receipt: operation.receiptMode)
                     guard active else { throw CancellationError() }
-                    guard result.requestId == operation.id, result.garden.gardenId == editor.confirmed?.gardenId else {
+                    guard result.requestId == operation.id,
+                          let gardenID = result.garden?.gardenId ?? result.gardenId,
+                          gardenID == editor.confirmed?.gardenId,
+                          result.garden != nil || operation.receiptMode == .compact else {
                         throw ForestError.invalidData("Unexpected activity receipt.")
                     }
-                    try editor.applyConfirmed(result.garden, at: result.acceptedAt,
-                        activityRequestID: runID != nil && runID == presentationSuppressedRun ? nil : operation.id)
-                    onConfirmedGrowth?()
-                    onAccountProgression?(result.progression, result.wallet)
-                    syncReceipt = result
+                    var gardenCurrent = false
+                    if !quiet {
+                        if let garden = result.garden {
+                            gardenCurrent = try editor.applyActivityReceipt(garden, at: result.acceptedAt,
+                                requestID: runID != nil && runID == presentationSuppressedRun ? nil : operation.id,
+                                inventoryBase: result.replayed == false ? result.baseGardenStateVersion : nil)
+                        }
+                        onConfirmedGrowth?()
+                        onAccountProgression?(result.progression, result.wallet)
+                    } else if result.replayed != true {
+                        confirmedStatus = freshStatus(from: result)
+                    }
+                    if result.device.deviceId == status?.device?.deviceId,
+                       result.device.installationId == installationID {
+                        confirmedObservation = operation.observationFingerprint
+                    }
+                    syncReceipt = AcceptedActivity(receipt: result, gardenCurrent: gardenCurrent)
                 case .acknowledgement:
                     guard let recap = operation.recapID else { throw ForestError.invalidData("Invalid recap request.") }
                     let result = try await service.acknowledge(recap: recap, body: operation.body)
@@ -420,22 +554,37 @@ final class ActivitySyncCoordinator: ObservableObject {
                 if operation.kind == .sync, recovery.outcome.gardenId != editor.confirmed?.gardenId {
                     throw ForestError.invalidData("Unexpected recovered garden.")
                 }
-                try await refreshStatus()
-                await editor.refresh()
-                guard active, editor.state == .ready, !editor.showingCached else { throw URLError(.cannotLoadFromNetwork) }
+                if !quiet {
+                    try await refreshStatus()
+                    await editor.refresh()
+                    guard active, editor.state == .ready, !editor.showingCached else { throw URLError(.cannotLoadFromNetwork) }
+                }
+                if operation.kind == .sync,
+                   let request = try? ActivityWire.decoder().decode(ActivitySyncRequest.self, from: operation.body),
+                   request.deviceId == status?.device?.deviceId, request.installationId == installationID {
+                    confirmedObservation = operation.observationFingerprint
+                }
             } catch let error as APIError where (400..<500).contains(error.status) && ![401, 408, 426, 429].contains(error.status) && error.code != "idempotency_conflict" {
                 // This request definitively did not commit. Record the rejection
                 // before removing it; never change input under its existing ID.
                 var next = saved
                 next.lastRejectedRequest = operation.id; next.lastRejectionCode = error.code
+                if quiet, ["inactive_activity_device", "stale_activity_device", "activity_device_mismatch"].contains(error.code) {
+                    next.status = nil
+                }
                 next.operations.removeFirst(); try save(next)
                 throw error
             }
             guard active else { throw CancellationError() }
             DiagnosticHistory.shared.record("Activity", "confirmed \(operation.kind.rawValue)", requestID: operation.id.uuidString, scope: editor.diagnosticScope)
             var next = saved; next.operations.removeFirst()
+            if operation.kind == .sync || operation.kind == .enrolment {
+                next.lastConfirmedObservation = confirmedObservation
+            }
+            if let confirmedStatus { next.status = confirmedStatus }
             if let recap = operation.recapID { next.dismissedRecaps.removeAll { $0 == recap } }
             try save(next)
+            if quiet, operation.kind == .sync { backgroundGrowthPending = true }
         }
         return syncReceipt
     }
@@ -453,7 +602,11 @@ final class ActivitySyncCoordinator: ObservableObject {
             }
             cursor = page.nextCursor
         } while cursor != nil
-        let ordered = all.sorted { $0.createdAt < $1.createdAt }
+        cacheRecaps(all)
+    }
+
+    private func cacheRecaps(_ values: [APIRewardRecap]) {
+        let ordered = values.filter { !saved.dismissedRecaps.contains($0.id) }.sorted { $0.createdAt < $1.createdAt }
         recaps = ordered; presentationRecaps = ordered
         var next = saved; next.lastPresentationRecaps = ordered
         do { try save(next) }

@@ -9,6 +9,7 @@ private struct ActivityContract: Decodable {
     let enrolment: APIActivityEnrolment
     let syncRequest: ActivitySyncRequest
     let syncResult: APIActivitySyncResult
+    var gardenAfterSync: APIGarden { syncResult.garden! }
     let status: APIActivityStatus
     let recaps: APIRewardRecaps
     let acknowledgement: APIRecapAcknowledgement
@@ -75,6 +76,11 @@ private final class SyncTestService: GardenServing, ActivityServing {
     var pauseNext = false
     var gate: CheckedContinuation<Void, Never>?
     var resultGardenOverride: APIGarden?
+    var modernReceipts = false
+    var statusReads = 0
+    var gardenReads = 0
+    var recapReads = 0
+    var receiptModes: [ActivityReceiptMode?] = []
 
     init(_ fixture: ActivityContract) {
         self.fixture = fixture; current = fixture.gardenBeforeSync; statusValue = fixture.status
@@ -85,12 +91,14 @@ private final class SyncTestService: GardenServing, ActivityServing {
         return fixture.catalogue
     }
     func garden() async throws -> APIGarden {
+        gardenReads += 1
         if offline { throw URLError(.notConnectedToInternet) }
         return current
     }
     func inventory(after: UUID?) async throws -> APIInventory { APIInventory(plants: [], nextCursor: nil) }
     func edit(body: Data) async throws -> GardenEditResult { throw URLError(.unsupportedURL) }
     func activityStatus() async throws -> APIActivityStatus {
+        statusReads += 1
         if offline { throw URLError(.notConnectedToInternet) }
         return statusValue
     }
@@ -113,25 +121,45 @@ private final class SyncTestService: GardenServing, ActivityServing {
         return APIActivityEnrolment(requestId: request.requestId, device: device)
     }
     func sync(body: Data) async throws -> APIActivitySyncResult {
+        try await sync(body: body, receipt: nil)
+    }
+    func sync(body: Data, receipt mode: ActivityReceiptMode?) async throws -> APIActivitySyncResult {
         syncBodies.append(body)
+        receiptModes.append(mode)
         if pauseNext { pauseNext = false; await withCheckedContinuation { gate = $0 } }
         if offline { throw URLError(.notConnectedToInternet) }
         if let error = syncError { syncError = nil; throw error }
         if let error = compactError { compactError = nil; throw error }
         let request = try ActivityWire.decoder().decode(ActivitySyncRequest.self, from: body)
-        if let receipt = receipts[request.requestId] { return receipt }
+        if var receipt = receipts[request.requestId] {
+            if modernReceipts { receipt.replayed = true }
+            return receipt
+        }
         let template = fixture.syncResult
-        let result = APIActivitySyncResult(requestId: request.requestId, acceptedAt: template.acceptedAt,
-                                           device: template.device, days: template.days, garden: resultGardenOverride ?? template.garden,
+        let base = current.stateVersion
+        let garden = resultGardenOverride ?? fixture.gardenAfterSync
+        let compact = modernReceipts && mode == .compact
+        var result = APIActivitySyncResult(requestId: request.requestId, acceptedAt: template.acceptedAt,
+                                           device: template.device, days: compact ? nil : template.days, garden: compact ? nil : garden,
                                            activitySteps: template.activitySteps, firstMaturityCount: template.firstMaturityCount,
                                            recapId: template.recapId)
-        receipts[request.requestId] = result; current = result.garden
+        if modernReceipts {
+            result.replayed = false
+            if compact { result.gardenId = garden.gardenId }
+            else {
+                result.baseGardenStateVersion = base
+                result.recap = fixture.recaps.recaps.first
+                result.hasOtherPendingRecaps = false
+            }
+        }
+        receipts[request.requestId] = result; current = garden
         pendingRecaps = fixture.recaps.recaps
         if loseNextResponse { loseNextResponse = false; throw URLError(.networkConnectionLost) }
         return result
     }
     func recaps(after: UUID?) async throws -> APIRewardRecaps {
-        APIRewardRecaps(recaps: after == nil ? pendingRecaps : [], nextCursor: nil)
+        recapReads += 1
+        return APIRewardRecaps(recaps: after == nil ? pendingRecaps : [], nextCursor: nil)
     }
     func acknowledge(recap: UUID, body: Data) async throws -> APIRecapAcknowledgement {
         ackBodies.append(body)
@@ -143,16 +171,122 @@ private final class SyncTestService: GardenServing, ActivityServing {
 
 @MainActor
 final class ActivitySyncTests: XCTestCase {
+    func testBackgroundSyncUsesCompactReceiptAndSkipsConfirmedObservationAcrossRelaunch() async throws {
+        let fixture = try ActivityContract.load(), journal = MemoryActivityJournal()
+        journal.value = ActivityJournalState(enabled: true, status: fixture.status)
+        let service = SyncTestService(fixture)
+        service.modernReceipts = true
+        let store = try editor(service), activity = health(fixture)
+        await store.start()
+        await activity.connect()
+        let initialGardenReads = service.gardenReads
+        let initialVersion = store.confirmed?.stateVersion
+        let first = coordinator(service, editor: store, health: activity, journal: journal)
+        let uploaded = await first.synchronize(background: true, skipUnchanged: true)
+        XCTAssertTrue(uploaded)
+        XCTAssertEqual(service.receiptModes, [.compact])
+        XCTAssertNotNil(journal.value?.lastConfirmedObservation)
+        XCTAssertEqual(store.confirmed?.stateVersion, initialVersion)
+        XCTAssertTrue(first.recaps.isEmpty)
+        first.deactivate()
+        let restored = coordinator(service, editor: store, health: activity, journal: journal)
+        let skipped = await restored.synchronize(background: true, skipUnchanged: true)
+        XCTAssertTrue(skipped)
+        XCTAssertEqual(service.syncBodies.count, 1)
+        XCTAssertEqual(service.statusReads, 0)
+        XCTAssertEqual(service.gardenReads, initialGardenReads)
+        XCTAssertEqual(service.recapReads, 0)
+        (activity.provider as? SyncHealthProvider)?.amount = 4000
+        let changed = await restored.synchronize(background: true, skipUnchanged: true)
+        XCTAssertTrue(changed)
+        XCTAssertEqual(service.receiptModes, [.compact, .compact])
+    }
+
+    func testBackgroundReplayPreservesRequestBytesAndMode() async throws {
+        let fixture = try ActivityContract.load(), journal = MemoryActivityJournal()
+        journal.value = ActivityJournalState(enabled: true, status: fixture.status)
+        let service = SyncTestService(fixture)
+        service.modernReceipts = true; service.loseNextResponse = true
+        let store = try editor(service), activity = health(fixture)
+        await store.start()
+        await activity.connect()
+        let sync = coordinator(service, editor: store, health: activity, journal: journal)
+        let interrupted = await sync.synchronize(background: true, skipUnchanged: true)
+        XCTAssertFalse(interrupted)
+        XCTAssertEqual(journal.value?.operations.first?.receiptMode, .compact)
+        let recovered = await sync.synchronize(background: true, skipUnchanged: true)
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(service.receiptModes, [.compact, .compact])
+        XCTAssertEqual(service.syncBodies.first, service.syncBodies.last)
+        XCTAssertEqual(sync.pendingCount, 0)
+        XCTAssertEqual(service.recapReads, 0)
+    }
+
+    func testForegroundReceiptSuppliesRecapAndMembershipDoesNotReadRecapList() async throws {
+        let fixture = try ActivityContract.load(), journal = MemoryActivityJournal()
+        journal.value = ActivityJournalState(enabled: true, status: fixture.status)
+        let service = SyncTestService(fixture)
+        service.modernReceipts = true
+        let store = try editor(service), activity = health(fixture)
+        await store.start(snapshot: activitySnapshot(fixture, garden: fixture.gardenBeforeSync))
+        await activity.connect()
+        let sync = coordinator(service, editor: store, health: activity, journal: journal)
+        let normal = await sync.synchronize()
+        XCTAssertTrue(normal)
+        XCTAssertEqual(service.gardenReads, 0)
+        XCTAssertEqual(sync.recaps.map(\.id), fixture.recaps.recaps.map(\.id))
+        XCTAssertEqual(service.recapReads, 0)
+        service.modernReceipts = false
+        let preflight = await sync.synchronize(beforeMembershipChange: true)
+        XCTAssertTrue(preflight)
+        XCTAssertEqual(service.recapReads, 0)
+        XCTAssertEqual(service.receiptModes, [.foreground, .foreground])
+    }
+
+    func testForegroundUnchangedObservationStillShowsSavedBackgroundRecap() async throws {
+        let fixture = try ActivityContract.load(), journal = MemoryActivityJournal()
+        journal.value = ActivityJournalState(enabled: true, status: fixture.status)
+        let service = SyncTestService(fixture)
+        service.modernReceipts = true
+        let activity = health(fixture)
+        await activity.connect()
+        let cached = try editor(service)
+        await cached.start()
+        let background = coordinator(service, editor: cached, health: activity, journal: journal)
+        let completed = await background.synchronize(background: true, skipUnchanged: true)
+        XCTAssertTrue(completed)
+        background.deactivate()
+
+        let store = try editor(service)
+        await store.start(snapshot: activitySnapshot(fixture, garden: service.current))
+        let reads = service.gardenReads
+        let foreground = ActivitySyncCoordinator(editor: store, health: activity, service: service,
+            installationID: fixture.syncRequest.installationId, journal: journal,
+            initialGardenVersion: service.current.stateVersion)
+        let reconciled = await foreground.synchronize(skipUnchanged: true)
+        XCTAssertTrue(reconciled)
+        XCTAssertEqual(service.receiptModes, [.compact])
+        XCTAssertEqual(service.gardenReads, reads)
+        XCTAssertEqual(service.recapReads, 1)
+        XCTAssertEqual(foreground.recaps.map(\.id), fixture.recaps.recaps.map(\.id))
+    }
+
+    private func activitySnapshot(_ fixture: ActivityContract, garden: APIGarden) -> APIGardenSnapshot {
+        APIGardenSnapshot(profile: fixture.profile, garden: garden, catalogue: fixture.catalogue,
+            inventory: APIInventory(plants: [], nextCursor: nil),
+            itemInventory: APIItemInventory(items: [], nextCursor: nil, capacity: nil))
+    }
+
     func testCompactSyncDrainsOriginalUploadWithoutGrowthEffects() async throws {
         let fixture = try ActivityContract.load(), journal = MemoryActivityJournal()
         let service = SyncTestService(fixture)
         let operation = PendingActivityOperation(id: fixture.syncRequest.requestId, kind: .sync,
             body: try ActivityWire.encoder().encode(fixture.syncRequest), recapID: nil)
         journal.value = ActivityJournalState(enabled: false, status: fixture.status, operations: [operation])
-        service.current = fixture.syncResult.garden
+        service.current = fixture.gardenAfterSync
         service.compactError = RequestRecovery(version: 1, status: "completed", requestId: operation.id,
             operation: "activity_sync", acceptedAt: fixture.syncResult.acceptedAt,
-            outcome: .init(gardenId: fixture.syncResult.garden.gardenId, controlSequence: nil, visits: nil, tokens: nil), refreshRequired: true)
+            outcome: .init(gardenId: fixture.gardenAfterSync.gardenId, controlSequence: nil, visits: nil, tokens: nil), refreshRequired: true)
         let store = try editor(service)
         await store.start()
         let sync = coordinator(service, editor: store, health: health(fixture), journal: journal)
@@ -160,7 +294,7 @@ final class ActivitySyncTests: XCTestCase {
         await sync.setEnabled(true)
         XCTAssertFalse(journal.value?.operations.contains(where: { $0.id == operation.id }) ?? true)
         XCTAssertEqual(service.syncBodies.first, operation.body)
-        XCTAssertEqual(store.confirmed?.gardenId, fixture.syncResult.garden.gardenId)
+        XCTAssertEqual(store.confirmed?.gardenId, fixture.gardenAfterSync.gardenId)
         XCTAssertTrue(store.effects.targets.isEmpty)
     }
 
@@ -477,7 +611,7 @@ final class ActivitySyncTests: XCTestCase {
         await sync.dismissRecaps(ids: [shown.id])
         XCTAssertEqual(sync.recaps.map(\.id), [later.id])
         XCTAssertEqual(service.ackBodies.count, 1)
-        XCTAssertEqual(service.current.plants.first?.growthMicroUnits, service.fixture.syncResult.garden.plants.first?.growthMicroUnits)
+        XCTAssertEqual(service.current.plants.first?.growthMicroUnits, service.fixture.gardenAfterSync.plants.first?.growthMicroUnits)
     }
 
     func testPresentationCacheFailureDoesNotFailConfirmedActivityOrBlockEditing() async throws {
@@ -528,12 +662,12 @@ final class ActivitySyncTests: XCTestCase {
 
     func testActualBackendContractPreservesGrowthTransformsAndRecap() throws {
         let fixture = try ActivityContract.load()
-        XCTAssertEqual(fixture.syncResult.garden.layoutVersion, fixture.gardenBeforeSync.layoutVersion)
-        XCTAssertGreaterThan(fixture.syncResult.garden.stateVersion, fixture.gardenBeforeSync.stateVersion)
-        XCTAssertEqual(fixture.syncResult.garden.plants.first?.placement, fixture.gardenBeforeSync.plants.first?.placement)
-        XCTAssertEqual(fixture.syncResult.garden.plants.first?.growthMicroUnits, "10000000")
+        XCTAssertEqual(fixture.gardenAfterSync.layoutVersion, fixture.gardenBeforeSync.layoutVersion)
+        XCTAssertGreaterThan(fixture.gardenAfterSync.stateVersion, fixture.gardenBeforeSync.stateVersion)
+        XCTAssertEqual(fixture.gardenAfterSync.plants.first?.placement, fixture.gardenBeforeSync.plants.first?.placement)
+        XCTAssertEqual(fixture.gardenAfterSync.plants.first?.growthMicroUnits, "10000000")
         XCTAssertEqual(fixture.recaps.recaps.first?.payload.plants.first?.awardedGrowthMicroUnits, "10000000")
-        XCTAssertEqual(fixture.syncResult.garden.plants.first?.growthProgress?.nextStageMicroUnits, "100000000")
+        XCTAssertEqual(fixture.gardenAfterSync.plants.first?.growthProgress?.nextStageMicroUnits, "100000000")
     }
 
     func testNullStepsEncodeExplicitlyAndInvalidQuantitiesFail() throws {
@@ -717,9 +851,9 @@ final class ActivitySyncTests: XCTestCase {
     func testHistoricalReceiptCannotReplaceNewerGarden() async throws {
         let service = SyncTestService(try ActivityContract.load()), editor = try editor(service)
         await editor.start()
-        try editor.applyConfirmed(service.fixture.syncResult.garden)
+        try editor.applyConfirmed(service.fixture.gardenAfterSync)
         try editor.applyConfirmed(service.fixture.gardenBeforeSync)
-        XCTAssertEqual(editor.confirmed?.stateVersion, service.fixture.syncResult.garden.stateVersion)
+        XCTAssertEqual(editor.confirmed?.stateVersion, service.fixture.gardenAfterSync.stateVersion)
         XCTAssertEqual(editor.confirmed?.plants.first?.growthMicroUnits, "10000000")
     }
 

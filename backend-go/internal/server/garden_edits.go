@@ -257,15 +257,34 @@ func replayRecoverableMutation(r *http.Request, tx pgx.Tx, owner string, request
 		return nil, &apiError{409, "idempotency_conflict", "Request ID was used for different input"}
 	}
 	if response != nil {
-		if kind != "garden_edits" || r.Header.Get("X-Forest-Snapshot") != "1" {
+		switch kind {
+		case activitySyncOperation:
+			var saved map[string]json.RawMessage
+			if err := json.Unmarshal(response, &saved); err != nil {
+				return nil, err
+			}
+			if activityReceiptMode(r) != "" {
+				saved["replayed"] = json.RawMessage("true")
+				return saved, nil
+			}
+			if saved["gardenId"] == nil {
+				return response, nil
+			}
+			// A downgraded client expects a full garden. Use the durable
+			// completion envelope to tell it to reconcile instead.
+		case "garden_edits":
+			if r.Header.Get("X-Forest-Snapshot") != "1" {
+				return response, nil
+			}
+			var saved map[string]json.RawMessage
+			if err := json.Unmarshal(response, &saved); err != nil {
+				return nil, err
+			}
+			saved["replayed"] = json.RawMessage("true")
+			return saved, nil
+		default:
 			return response, nil
 		}
-		var saved map[string]json.RawMessage
-		if err := json.Unmarshal(response, &saved); err != nil {
-			return nil, err
-		}
-		saved["replayed"] = json.RawMessage("true")
-		return saved, nil
 	}
 	if r.Header.Get("X-Forest-Recovery") != "1" {
 		return nil, &apiError{426, "recovery_client_update_required", "Update the app to recover this request"}

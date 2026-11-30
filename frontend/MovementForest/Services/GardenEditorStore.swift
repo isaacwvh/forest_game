@@ -228,6 +228,17 @@ final class GardenEditorStore: ObservableObject, Identifiable {
         try persistConfirmed()
     }
 
+    func applyActivityReceipt(_ garden: APIGarden, at date: Date, requestID: UUID?, inventoryBase: Int64?) throws -> Bool {
+        let canReuseInventory = inventoryBase.map {
+            $0 == inventoryStateVersion && $0 == confirmed?.stateVersion
+        } == true && state == .ready && !showingCached && !needsRefresh &&
+            garden.layoutVersion == confirmed?.layoutVersion && garden.catalogVersion == catalogue?.catalogVersion
+        try applyConfirmed(garden, at: date, activityRequestID: requestID)
+        guard canReuseInventory, confirmed?.stateVersion == garden.stateVersion else { return false }
+        inventoryStateVersion = garden.stateVersion
+        return true
+    }
+
     func applyInventoryReceipt(_ receipt: APICollectionReceipt) async {
         guard isActive else { return }
         if receipt.saleId != nil {

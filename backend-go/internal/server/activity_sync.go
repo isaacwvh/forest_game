@@ -16,6 +16,15 @@ import (
 
 var milestoneSyncUnavailable = &apiError{503, "activity_milestones_unavailable", "Activity milestone progress is unavailable"}
 
+func activityReceiptMode(r *http.Request) string {
+	switch mode := r.URL.Query().Get("receipt"); mode {
+	case "compact", "foreground":
+		return mode
+	default:
+		return ""
+	}
+}
+
 func (s *Server) syncActivity(r *http.Request, tx pgx.Tx, identity Identity) (any, error) {
 	input, err := parseActivitySync(r)
 	if err != nil {
@@ -33,6 +42,8 @@ func (s *Server) syncActivity(r *http.Request, tx pgx.Tx, identity Identity) (an
 	if err != nil {
 		return nil, err
 	}
+	mode := activityReceiptMode(r)
+	baseState := g.state
 	catalog, err := s.catalogueState(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -114,11 +125,11 @@ func (s *Server) syncActivity(r *http.Request, tx pgx.Tx, identity Identity) (an
 		}
 		days = append(days, day)
 	}
-	return s.commitActivitySync(r, tx, owner, g, catalog, input, device, days, workouts, config, plants, before, at, today, milestone, expedition)
+	return s.commitActivitySync(r, tx, owner, g, catalog, input, device, days, workouts, config, plants, before, at, today, milestone, expedition, mode, baseState)
 }
 
 func (s *Server) commitActivitySync(r *http.Request, tx pgx.Tx, owner Profile, g gardenRecord, catalog catalogueState,
-	input syncInput, device syncDevice, days []syncDay, workouts workoutPlan, config gardenStrategy, plants []activityPlant, before economyFacts, at, today time.Time, milestone milestonePolicy, expedition *uuid.UUID) (any, error) {
+	input syncInput, device syncDevice, days []syncDay, workouts workoutPlan, config gardenStrategy, plants []activityPlant, before economyFacts, at, today time.Time, milestone milestonePolicy, expedition *uuid.UUID, mode string, baseState int64) (any, error) {
 	ctx := r.Context()
 	items, err := readPlacedSkillItems(ctx, tx, g)
 	if err != nil {
@@ -265,17 +276,38 @@ func (s *Server) commitActivitySync(r *http.Request, tx pgx.Tx, owner Profile, g
 	for _, day := range days {
 		results = append(results, day.syncDayResult)
 	}
-	recap, err := saveActivityRecap(ctx, tx, g.owner, input.key, days, results, workouts.receipts, growth.summary, gems, steps/100-before.steps/100, at)
+	createdRecap, err := saveActivityRecap(ctx, tx, g.owner, input.key, days, results, workouts.receipts, growth.summary, gems, steps/100-before.steps/100, at)
 	if err != nil {
 		return nil, err
 	}
-	garden, _, err := presentGarden(r, tx, g, catalog, config, view, nil)
-	if err != nil {
-		return nil, err
+	var recapID *uuid.UUID
+	if createdRecap != nil {
+		recapID = &createdRecap.ID
 	}
-	result := map[string]any{"requestId": input.key, "acceptedAt": at, "device": device.document(), "days": results, "garden": garden,
-		"activitySteps": numberString(steps), "firstMaturityCount": matured, "recapId": recap, "workouts": workouts.receipts,
+	result := map[string]any{"requestId": input.key, "acceptedAt": at, "device": device.document(),
+		"activitySteps": numberString(steps), "firstMaturityCount": matured, "recapId": recapID,
 		"activityMetrics": metrics, "progression": progress, "wallet": wallet}
+	if mode == "compact" {
+		result["gardenId"] = g.id
+		result["replayed"] = false
+	} else {
+		garden, _, err := presentGarden(r, tx, g, catalog, config, view, nil)
+		if err != nil {
+			return nil, err
+		}
+		result["garden"], result["days"], result["workouts"] = garden, results, workouts.receipts
+	}
+	if mode == "foreground" {
+		var hasOtherRecaps bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM reward_recaps
+			WHERE owner_id=$1 AND acknowledged_at IS NULL AND id IS DISTINCT FROM $2::uuid)`,
+			g.owner, recapID).Scan(&hasOtherRecaps); err != nil {
+			return nil, err
+		}
+		result["replayed"] = false
+		result["baseGardenStateVersion"] = baseState
+		result["recap"], result["hasOtherPendingRecaps"] = createdRecap, hasOtherRecaps
+	}
 	return result, saveActivitySyncReceipt(r, tx, g, input, result)
 }
 
@@ -401,7 +433,7 @@ func writeActivityLevelNotice(ctx context.Context, tx pgx.Tx, owner string, sour
 }
 
 func saveActivityRecap(ctx context.Context, tx pgx.Tx, owner string, input uuid.UUID, days []syncDay, results []syncDayResult, workouts []workoutReceipt,
-	plants []map[string]any, gems, xp int64, at time.Time) (*uuid.UUID, error) {
+	plants []map[string]any, gems, xp int64, at time.Time) (*recap, error) {
 	credits := make([]uuid.UUID, 0, len(days))
 	isAccepted := false
 	for _, day := range days {
@@ -420,15 +452,18 @@ func saveActivityRecap(ctx context.Context, tx pgx.Tx, owner string, input uuid.
 	if gems > 0 {
 		resource["gems"] = numberString(gems)
 	}
-	payload := map[string]any{"kind": "activity_growth", "creditIds": credits, "plants": plants, "activityDays": results,
-		"activitySummaryVersion": 1, "workouts": workouts, "resourceDeltas": resource, "progressionDeltas": map[string]string{"xp": numberString(xp)}}
-	event, recap := uuid.New(), uuid.New()
+	payload, err := json.Marshal(map[string]any{"kind": "activity_growth", "creditIds": credits, "plants": plants, "activityDays": results,
+		"activitySummaryVersion": 1, "workouts": workouts, "resourceDeltas": resource, "progressionDeltas": map[string]string{"xp": numberString(xp)}})
+	if err != nil {
+		return nil, err
+	}
+	event, id := uuid.New(), uuid.New()
 	var batch pgx.Batch
 	batch.Queue("INSERT INTO reward_events(id,owner_id,request_id,accepted_at,payload) VALUES($1,$2,$3,$4,$5::jsonb)",
-		event, owner, input, at, payload)
+		event, owner, input, at, json.RawMessage(payload))
 	batch.Queue("INSERT INTO reward_recaps(id,owner_id,event_id,created_at,payload) VALUES($1,$2,$3,$4,$5::jsonb)",
-		recap, owner, event, at, payload)
-	return &recap, tx.SendBatch(ctx, &batch).Close()
+		id, owner, event, at, json.RawMessage(payload))
+	return &recap{ID: id, CreatedAt: at.UTC(), Payload: payload}, tx.SendBatch(ctx, &batch).Close()
 }
 
 func saveActivitySyncReceipt(r *http.Request, tx pgx.Tx, g gardenRecord, input syncInput, result map[string]any) error {

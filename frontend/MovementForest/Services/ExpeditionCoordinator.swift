@@ -85,7 +85,29 @@ final class ExpeditionCoordinator: ObservableObject {
         status = incoming; cached = false; message = nil
         anchorServer = incoming.serverNow; anchorUptime = ProcessInfo.processInfo.systemUptime
     }
-    func recoverEvidence(retryOlder: Bool = false) async {
+    // Preserve time-limited evidence uploads while the Garden is off-screen.
+    // A confirmed plan without outstanding coverage needs no repeat reads that UTC day.
+    func recoverBackgroundEvidence() async {
+        let now = Date()
+        let runs = (status?.previous ?? []) + (status?.current.map { [$0] } ?? [])
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        let needsCoverage = runs.contains { $0.evidenceUntil > now && !$0.coverage.isEmpty }
+        let planIsCurrent = journal.confirmedAt.map { utc.isDate($0, inSameDayAs: now) } == true
+        if needsCoverage || !planIsCurrent {
+            await recoverEvidence(refreshAfter: false)
+            return
+        }
+        guard active, !recovering, !recoveryLocked, !journal.operations.isEmpty else { return }
+        recovering = true
+        defer { recovering = false }
+        do { try await drainEvidence() }
+        catch {
+            if active { message = "Some expedition activity still needs recovery. Saved uploads are retained." }
+        }
+    }
+
+    func recoverEvidence(retryOlder: Bool = false, refreshAfter: Bool = true) async {
         guard active, !recovering, !recoveryLocked, health.hasRequestedAccess,
               let activity = activity, activity.enabled,
               let device = activity.status?.device, device.ready,
@@ -133,7 +155,7 @@ final class ExpeditionCoordinator: ObservableObject {
                     try await drainEvidence()
                 }
             }
-            try await loadStatus()
+            if refreshAfter { try await loadStatus() }
         } catch {
             guard active else { return }
             message = "Some expedition activity still needs recovery. Unlock your iPhone and retry. Saved uploads are retained."

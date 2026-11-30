@@ -101,6 +101,8 @@ struct PendingActivityOperation: Codable, Identifiable {
     let kind: Kind
     let body: Data
     let recapID: UUID?
+    var receiptMode: ActivityReceiptMode? = nil
+    var observationFingerprint: String? = nil
 }
 
 struct ActivityJournalState: Codable {
@@ -112,6 +114,7 @@ struct ActivityJournalState: Codable {
     var lastRejectedRequest: UUID?
     var lastRejectionCode: String?
     var lastPresentationRecaps: [APIRewardRecap]? = nil
+    var lastConfirmedObservation: String? = nil
 }
 
 @MainActor
