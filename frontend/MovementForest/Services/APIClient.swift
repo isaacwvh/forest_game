@@ -21,6 +21,7 @@ struct RequestRecovery: Error, Decodable {
         let controlSequence: Int64?
         let visits: String?
         let tokens: String?
+        var gardenStateVersion: Int64? = nil
     }
     let version: Int
     let status: String

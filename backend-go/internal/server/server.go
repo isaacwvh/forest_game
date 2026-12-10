@@ -15,13 +15,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const SchemaVersion = 2
+const SchemaVersion = 3
 const maintenanceLock int64 = 711023001
 
 type Server struct {
 	Pool            *pgxpool.Pool
 	Auth            *Verifier
 	Environment     string
+	CompactStorage  bool
 	WorkerConfig    *WorkerConfig
 	catalogues      catalogueCache
 	visitorContexts visitorContextCache

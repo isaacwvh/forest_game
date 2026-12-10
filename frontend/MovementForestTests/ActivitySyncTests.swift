@@ -145,7 +145,10 @@ private final class SyncTestService: GardenServing, ActivityServing {
                                            recapId: template.recapId)
         if modernReceipts {
             result.replayed = false
-            if compact { result.gardenId = garden.gardenId }
+            if compact {
+                result.gardenId = garden.gardenId
+                if statusValue.compactSyncReceipts == true { result.gardenStateVersion = garden.stateVersion }
+            }
             else {
                 result.baseGardenStateVersion = base
                 result.recap = fixture.recaps.recaps.first
@@ -241,6 +244,31 @@ final class ActivitySyncTests: XCTestCase {
         XCTAssertTrue(preflight)
         XCTAssertEqual(service.recapReads, 0)
         XCTAssertEqual(service.receiptModes, [.foreground, .foreground])
+    }
+
+    func testCompactForegroundConfirmsGardenAndFetchesPendingRecap() async throws {
+        let fixture = try ActivityContract.load(), journal = MemoryActivityJournal()
+        let service = SyncTestService(fixture)
+        service.modernReceipts = true
+        service.statusValue.compactSyncReceipts = true
+        journal.value = ActivityJournalState(enabled: true, status: service.statusValue)
+        let store = try editor(service), activity = health(fixture)
+        await store.start(snapshot: activitySnapshot(fixture, garden: fixture.gardenBeforeSync))
+        await activity.connect()
+        let sync = coordinator(service, editor: store, health: activity, journal: journal)
+
+        let confirmed = await sync.synchronize()
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(service.receiptModes, [.compact])
+        XCTAssertEqual(store.confirmed?.stateVersion, fixture.gardenAfterSync.stateVersion)
+        XCTAssertEqual(sync.recaps.map(\.id), fixture.recaps.recaps.map(\.id))
+        XCTAssertEqual(service.recapReads, 1)
+        XCTAssertTrue(service.ackBodies.isEmpty)
+
+        let unchanged = await sync.synchronize()
+        XCTAssertTrue(unchanged)
+        XCTAssertEqual(service.syncBodies.count, 1)
+        XCTAssertEqual(sync.recaps.map(\.id), fixture.recaps.recaps.map(\.id))
     }
 
     func testForegroundUnchangedObservationStillShowsSavedBackgroundRecap() async throws {

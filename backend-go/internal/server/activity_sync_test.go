@@ -287,10 +287,10 @@ func TestActivityGrowthCarriesNumericLegacyRemainder(t *testing.T) {
 		fraction:     map[string]json.RawMessage{"numerator": json.RawMessage("1"), "denominator": json.RawMessage("3")}}
 	credit := uuid.New()
 	day := syncDay{syncDayResult: syncDayResult{CreditID: &credit, WaterSteps: 1}, rates: map[string]activityRate{"steps": {Normalisation: "3", Water: 1}}}
-	if _, _, err := p.applyActivity(day, gardenStrategy{}, nil); err != nil || p.growth != 0 || string(p.fraction["numerator"]) != "\"2\"" {
+	if _, _, err := p.applyActivity(day, gardenStrategy{}, nil, true); err != nil || p.growth != 0 || string(p.fraction["numerator"]) != "\"2\"" {
 		t.Fatal(p, err)
 	}
-	if _, _, err := p.applyActivity(day, gardenStrategy{}, nil); err != nil || p.growth != 1 || len(p.fraction) != 0 {
+	if _, _, err := p.applyActivity(day, gardenStrategy{}, nil, true); err != nil || p.growth != 1 || len(p.fraction) != 0 {
 		t.Fatal(p, err)
 	}
 }
@@ -303,7 +303,7 @@ func TestActivityGrowthUsesPinnedMetricConversion(t *testing.T) {
 	credit := uuid.New()
 	day := syncDay{syncDayResult: syncDayResult{CreditID: &credit}, quantities: map[string]*big.Rat{energy: big.NewRat(3, 2)},
 		rates: map[string]activityRate{"steps": {Normalisation: "1", Water: 1}, energy: {Normalisation: "1", Water: 100}}}
-	trace, _, err := p.applyActivity(day, gardenStrategy{}, nil)
+	trace, _, err := p.applyActivity(day, gardenStrategy{}, nil, true)
 	if err != nil || p.growth != 7 || trace.Context["calculatedMicroUnits"] != "15/2" ||
 		string(p.fraction["numerator"]) != "\"1\"" || string(p.fraction["denominator"]) != "\"2\"" {
 		t.Fatal(p, trace, err)

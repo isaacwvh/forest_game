@@ -30,7 +30,7 @@ var storageCategories = func() map[string]string {
 			expedition_bonus_grants item_step_grants shop_allowances daily_item_grants item_valuations item_sales
 			item_identities milestone_state milestone_days milestone_species milestone_entitlements milestone_bonus_grants
 			milestone_event_state level_up_notices gem_grants plant_identities plant_sales visitor_day_summaries
-			growth_day_summaries api_requests activity_devices activity_days activity_metric_days activity_workouts
+			growth_day_summaries activity_growth_days api_requests activity_devices activity_days activity_metric_days activity_workouts
 			activity_workout_days milestone_claims collection_events owned_packs pack_openings visitor_reward_events
 			visitor_wallet_entries visitor_economy_conversions`,
 		"history_requires_replacement": `growth_provenance activity_credits plant_growth_credits reward_events reward_recaps

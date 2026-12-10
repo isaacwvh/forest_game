@@ -137,6 +137,7 @@ struct APIActivityStatus: Codable {
     var activityMetrics: [String: String]? = nil
     var progression: APIAccountProgression? = nil
     var wallet: APIAccountWallet? = nil
+    var compactSyncReceipts: Bool? = nil
 }
 
 struct ActivityDayUpload: Codable, Equatable {
@@ -239,6 +240,7 @@ struct APIActivitySyncResult: Codable {
     var baseGardenStateVersion: Int64? = nil
     var recap: APIRewardRecap? = nil
     var hasOtherPendingRecaps: Bool? = nil
+    var gardenStateVersion: Int64? = nil
 }
 
 struct APIRewardRecap: Codable, Identifiable {

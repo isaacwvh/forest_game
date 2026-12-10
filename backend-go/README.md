@@ -48,3 +48,24 @@ go test ./internal/server -run '^TestSupportedGoPlayerDay$' -count=1 -v
 The workload includes 30 minutes of play, 180 heartbeats, approximately 200 welcomes, 23 planted copies including two adult skill sources, and 23 stored plants. It covers three daily uploads with recorded workouts and all three Alignment of Worlds awards, one activity replay, a Morning Rain rollover for 21 growing plants, preview, planting, three live moves with compact inventory receipts, placement and storage of a passive-skill bench, snapshots, Shop and pack navigation, three pack openings, buying and resale. It includes a full milestone track view, one bundle claim and replay, and progress with an active timed event. It also covers an active expedition, current, detail and archive reads, one UTC evidence upload with a workout, and a pack-opening quest reward and replay. Published milestone and expedition definitions use development species fixtures. The test includes 1,440 idle history and 96 ready Shop worker calls as shared daily traffic. It measures loopback HTTP latency and PostgreSQL downstream bytes including connection startup and message framing. Active worker cleanup, Supavisor, TLS, and IP overhead are outside the simulation.
 
 Run `go test ./internal/server -run '^TestHistoryRollsGrowthAndVisitorEarningsWithDurableReplay$' -count=1 -v` with the same local database to measure an active history pass and its idle retry. That test ages HTTP-created activity and visitor records with a synthetic worker cutoff and verifies that replay, wallet totals, and activity watermarks survive compaction.
+
+### Compact storage verification
+
+`FOREST_COMPACT_STORAGE_ENABLED=true` opts an API using migration 3 into compact sync receipts,
+daily growth accounting, and compact visitor accounting. The activity status advertises the
+capability to iOS. Existing accounts and full-response clients retain their replay paths.
+The API and history worker both require the new schema version. Exercise the flag against a
+disposable database and a fresh app save before enabling it on a hosted service.
+
+- `go test ./internal/server -run '^TestCompactStorage(Sync|Visitor)' -count=1 -v`
+  checks the HTTP paths for committed replay, delayed uploads, mature plants, pending recaps,
+  and visitor recovery after opportunity cleanup.
+- Run `TestSupportedGoPlayerDay` with `FOREST_GO_PLAYER_DAY=1` twice, first with
+  `FOREST_GO_PLAYER_DAY_COMPACT` unset and then set to `1`. The report includes allocated
+  bytes added across sync and visitor relations, including their indexes and TOAST.
+- `FOREST_GO_STORAGE_COHORT=1 go test ./internal/server -run '^TestCompactStorageCohortBudget$' -count=1 -v`
+  measures actual PostgreSQL allocation for a synthetic 200-player cohort, 100 dormant
+  accounts, 25 active players per day, and 50 paid welcomes per active day. It checks
+  35, 90, and 365 days against a 400 MB operating budget, including a 50 MB hosted platform
+  allowance. The 90-day 50-DAU case is a separate stress estimate. Hosted allocation,
+  request load, and native HealthKit remain separate checks.

@@ -62,6 +62,8 @@ func TestSupportedGoPlayerDay(t *testing.T) {
 		t.Skip("set FOREST_GO_PLAYER_DAY=1 to run the full local measurement")
 	}
 	pool := localDatabase(t)
+	compact := os.Getenv("FOREST_GO_PLAYER_DAY_COMPACT") == "1"
+	storageBefore := gameplayStorageBytes(t, pool)
 	dev, err := DevelopmentVerifier("test", "commerce-test-development-key-only")
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +73,7 @@ func TestSupportedGoPlayerDay(t *testing.T) {
 	workerPool := playerDayPool(t, pool, 1, &readFromDatabase)
 	var clockSeconds atomic.Int64
 	start := time.Now().UTC().Truncate(time.Second).Add(time.Second)
-	app := &Server{Pool: gamePool, Auth: dev, Environment: "test", visitorClock: func() time.Time {
+	app := &Server{Pool: gamePool, Auth: dev, Environment: "test", CompactStorage: compact, visitorClock: func() time.Time {
 		return start.Add(time.Duration(clockSeconds.Load()) * time.Second)
 	}}
 	api := httptest.NewServer(app.Handler())
@@ -445,10 +447,24 @@ func TestSupportedGoPlayerDay(t *testing.T) {
 	total := readFromDatabase.Load() - totalBefore
 	t.Logf("player bytes=%d; idle worker bytes=%d; total PostgreSQL downstream bytes=%d; welcomes=%d",
 		playerBytes, total-playerBytes, total, welcomes)
+	t.Logf("compact=%t; allocated bytes added across sync and visitor relations=%d", compact, gameplayStorageBytes(t, pool)-storageBefore)
 	if welcomes < 150 || welcomes > 260 {
 		t.Fatalf("invalid modeled player day, welcomes=%d", welcomes)
 	}
 	if total > 2_000_000 {
 		t.Fatalf("modeled local player-day exceeds the 2 MB PostgreSQL downstream budget: %d bytes", total)
 	}
+}
+
+func gameplayStorageBytes(t *testing.T, pool *pgxpool.Pool) int64 {
+	t.Helper()
+	var bytes int64
+	err := pool.QueryRow(context.Background(), `SELECT sum(pg_total_relation_size(name::regclass))::bigint FROM unnest(ARRAY[
+		'api_requests','activity_credits','activity_growth_days','plant_growth_credits','growth_provenance',
+		'reward_events','reward_recaps','visitor_reward_events','visitor_wallet_entries','visitor_day_summaries','visitor_opportunities'
+	]) AS relations(name)`).Scan(&bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes
 }

@@ -102,7 +102,8 @@ func (s *Server) activityStatus(r *http.Request, tx pgx.Tx, id Identity) (any, e
 			"workout_minutes.cycling", "workout_minutes.hiking", "workout_minutes.running",
 			"workout_minutes.strength_training", "workout_minutes.swimming", "workout_minutes.walking", "workout_minutes.yoga"},
 		"reconciliationDays": 7, "queuedUploadMaxAgeDays": 30, "device": device, "activitySteps": numberString(f.steps),
-		"firstMaturityCount": f.matured, "lastSyncAt": f.lastSync, "activityMetrics": f.metrics,
+		"compactSyncReceipts": s.CompactStorage,
+		"firstMaturityCount":  f.matured, "lastSyncAt": f.lastSync, "activityMetrics": f.metrics,
 		"progression": progressionFor(f.steps, f.matured, f.version, f.lastSync), "wallet": f.wallet,
 	}, nil
 }

@@ -24,6 +24,7 @@ type visitorInput struct {
 	protocol                                int
 	expected                                *int64
 	recovery                                bool
+	compact                                 bool
 }
 
 func readVisitorMutation(r *http.Request, operation string) (visitorInput, error) {
@@ -137,6 +138,7 @@ func (s *Server) visitorMutation(kind string) operation {
 		if err != nil {
 			return nil, err
 		}
+		input.compact = s.CompactStorage && input.recovery
 		owner, err := lookupProfile(ctx, tx, id, true)
 		if err != nil {
 			return nil, err
@@ -339,15 +341,27 @@ func (s *Server) applyReward(ctx context.Context, tx pgx.Tx, owner string, input
 		if welcome {
 			kind, source, active, offline = "active_welcome", input.target, visits, 0
 		}
-		detail := map[string]any{"visits": numberString(visits), "tokens": numberString(tokens), "lots": lots,
-			"remainingFraction": visitorAmount(v.state.remainder)}
 		var batch pgx.Batch
 		batch.Queue(`UPDATE visitor_wallets SET tokens=tokens+$2,hosted_active=hosted_active+$3,
 			hosted_offline=hosted_offline+$4,economy_version=economy_version+1 WHERE owner_id=$1`, owner, tokens, active, offline)
-		batch.Queue(`INSERT INTO visitor_reward_events (id,owner_id,kind,source_id,created_at,detail)
-			VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, key, owner, kind, source, v.at, detail)
-		batch.Queue(`INSERT INTO visitor_wallet_entries (id,owner_id,event_id,amount,created_at)
-			VALUES ($1,$2,$3,$4,$5)`, uuid.New(), owner, key, tokens, v.at)
+		if input.compact {
+			// Compact daily postings are part of the wallet ledger, independently
+			// of the day summaries produced by rolling up older ledger entries.
+			batch.Queue(`INSERT INTO visitor_day_summaries(garden_id,day,rule_version,kind,microseconds,generated,discarded,visits,tokens)
+				SELECT $1,($2::timestamptz AT TIME ZONE 'UTC')::date,lot."ruleVersion",$3,0,'{}','{}',sum(lot.visits),sum(lot.tokens)
+				FROM jsonb_to_recordset($4::jsonb) AS lot("ruleVersion" text,visits bigint,tokens bigint)
+				GROUP BY lot."ruleVersion"
+				ON CONFLICT(garden_id,day,rule_version,kind) DO UPDATE
+				SET visits=visitor_day_summaries.visits+excluded.visits,tokens=visitor_day_summaries.tokens+excluded.tokens`,
+				v.state.garden, v.at, "compact_"+kind, lots)
+		} else {
+			detail := map[string]any{"visits": numberString(visits), "tokens": numberString(tokens), "lots": lots,
+				"remainingFraction": visitorAmount(v.state.remainder)}
+			batch.Queue(`INSERT INTO visitor_reward_events (id,owner_id,kind,source_id,created_at,detail)
+				VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, key, owner, kind, source, v.at, detail)
+			batch.Queue(`INSERT INTO visitor_wallet_entries (id,owner_id,event_id,amount,created_at)
+				VALUES ($1,$2,$3,$4,$5)`, uuid.New(), owner, key, tokens, v.at)
+		}
 		if welcome {
 			batch.Queue("UPDATE visitor_opportunities SET status='welcomed' WHERE id=$1", input.target)
 		}
@@ -389,11 +403,15 @@ func (s *Server) applyReward(ctx context.Context, tx pgx.Tx, owner string, input
 		Summary map[string]any `json:"summary"`
 	}{proof, summary}
 	if welcome {
-		receipt := visitorWelcomeReceipt{proof, v.at, input.recovery}
-		if _, err := tx.Exec(ctx, "UPDATE visitor_reward_events SET receipt=$2::jsonb WHERE id=$1", event, receipt); err != nil {
-			return nil, err
+		var saved any = proof
+		if !input.compact {
+			receipt := visitorWelcomeReceipt{proof, v.at, input.recovery}
+			if _, err := tx.Exec(ctx, "UPDATE visitor_reward_events SET receipt=$2::jsonb WHERE id=$1", event, receipt); err != nil {
+				return nil, err
+			}
+			saved = result
 		}
-		if _, err := tx.Exec(ctx, "UPDATE visitor_opportunities SET result=$2::jsonb WHERE id=$1", input.target, result); err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE visitor_opportunities SET result=$2::jsonb WHERE id=$1", input.target, saved); err != nil {
 			return nil, err
 		}
 	}

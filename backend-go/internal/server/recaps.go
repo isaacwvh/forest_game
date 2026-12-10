@@ -85,6 +85,15 @@ func (s *Server) acknowledgeRecap(r *http.Request, tx pgx.Tx, id Identity) (any,
 	if err != nil {
 		return nil, err
 	}
+	if s.CompactStorage {
+		var batch pgx.Batch
+		batch.Queue("SET LOCAL forest.history_compaction = 'on'")
+		batch.Queue(`UPDATE reward_recaps SET payload=jsonb_build_object('compacted',1,'eventId',event_id::text)
+			WHERE owner_id=$1 AND id=$2 AND acknowledged_at IS NOT NULL AND NOT (payload?'compacted')`, p.ID, target)
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			return nil, err
+		}
+	}
 	result := map[string]any{"requestId": key, "recapId": target, "acknowledgedAt": acknowledged.UTC()}
 	return result, saveSmallRecoveryReceipt(r, tx, p.ID, key, operation, hash, result)
 }

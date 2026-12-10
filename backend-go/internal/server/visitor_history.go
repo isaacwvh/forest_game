@@ -190,11 +190,14 @@ func reconcileVisitorHistory(ctx context.Context, tx pgx.Tx, owner, garden strin
 SELECT COALESCE(v.stored_whole=COALESCE((SELECT sum(visits) FROM visitor_storage_lots WHERE garden_id=$2),0),true)
  AND COALESCE(
 	w.tokens=COALESCE((SELECT sum(amount) FROM visitor_wallet_entries WHERE owner_id=$1),0)
+	  +COALESCE((SELECT sum(tokens) FROM visitor_day_summaries WHERE garden_id=$2 AND kind IN ('compact_active_welcome','compact_offline_claim')),0)
 	  +COALESCE((SELECT sum(token_delta) FROM collection_events WHERE owner_id=$1),0)
 	  +COALESCE((SELECT sum(tokens) FROM plant_sales WHERE owner_id=$1),0)
 	  +COALESCE((SELECT sum(tokens) FROM item_sales WHERE owner_id=$1),0)
 	AND w.hosted_active=COALESCE((SELECT sum((detail->>'visits')::numeric) FROM visitor_reward_events WHERE owner_id=$1 AND kind='active_welcome'),0)
+	  +COALESCE((SELECT sum(visits) FROM visitor_day_summaries WHERE garden_id=$2 AND kind='compact_active_welcome'),0)
 	AND w.hosted_offline=COALESCE((SELECT sum((detail->>'visits')::numeric) FROM visitor_reward_events WHERE owner_id=$1 AND kind='offline_claim'),0)
+	  +COALESCE((SELECT sum(visits) FROM visitor_day_summaries WHERE garden_id=$2 AND kind='compact_offline_claim'),0)
 	AND (NOT w.progression_initialized OR (
 		w.step_gems_earned=COALESCE((SELECT sum(amount) FROM gem_grants WHERE owner_id=$1),0)
 		AND w.step_gems_earned=COALESCE((SELECT activity_steps/10000 FROM player_progress WHERE owner_id=$1),0)

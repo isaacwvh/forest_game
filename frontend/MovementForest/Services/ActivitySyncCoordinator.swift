@@ -271,7 +271,9 @@ final class ActivitySyncCoordinator: ObservableObject {
                     try await drain()
                     try await refreshStatus()
                 } else {
-                    try enqueueSync(observation, mode: .foreground, skipUnchanged: skipUnchanged)
+                    let compact = status?.compactSyncReceipts == true
+                    try enqueueSync(observation, mode: compact ? .compact : .foreground,
+                                    skipUnchanged: skipUnchanged || compact)
                     skippedObservation = saved.operations.isEmpty
                     accepted = try await drain()
                     if let receipt = accepted?.receipt, !(try applyFreshStatus(from: receipt)) {
@@ -293,6 +295,11 @@ final class ActivitySyncCoordinator: ObservableObject {
             } else { message = "Activity sync is off. Your confirmed garden is up to date." }
             if accepted?.gardenCurrent != true && !(canReuseEntrySnapshot && skippedObservation) {
                 await editor.refresh()
+            }
+            if let version = accepted?.receipt.gardenStateVersion,
+               (editor.confirmed?.stateVersion ?? -1) < version {
+                message = "Activity was saved. Reconnect to refresh your garden."
+                return false
             }
             if backgroundGrowthPending {
                 backgroundGrowthPending = false
@@ -366,7 +373,8 @@ final class ActivitySyncCoordinator: ObservableObject {
             supportedMetrics: previous.supportedMetrics, reconciliationDays: previous.reconciliationDays,
             queuedUploadMaxAgeDays: previous.queuedUploadMaxAgeDays, device: receipt.device,
             activitySteps: receipt.activitySteps, firstMaturityCount: receipt.firstMaturityCount,
-            lastSyncAt: progression.lastSyncAt, activityMetrics: metrics, progression: progression, wallet: wallet)
+            lastSyncAt: progression.lastSyncAt, activityMetrics: metrics, progression: progression, wallet: wallet,
+            compactSyncReceipts: previous.compactSyncReceipts)
     }
 
     private func refreshStatus() async throws {
@@ -480,7 +488,7 @@ final class ActivitySyncCoordinator: ObservableObject {
     private func captureOfflineObservation() async {
         guard active, enabled, canUpload, health.hasRequestedAccess, let device = status?.device,
               device.ready, device.installationId == installationID else { return }
-        do { try enqueueSync(await observe()) }
+        do { try enqueueSync(await observe(), mode: status?.compactSyncReceipts == true ? .compact : nil) }
         catch { message += " A new observation could not be saved; existing requests are retained." }
     }
 
@@ -520,6 +528,9 @@ final class ActivitySyncCoordinator: ObservableObject {
                             gardenCurrent = try editor.applyActivityReceipt(garden, at: result.acceptedAt,
                                 requestID: runID != nil && runID == presentationSuppressedRun ? nil : operation.id,
                                 inventoryBase: result.replayed == false ? result.baseGardenStateVersion : nil)
+                        } else if let version = result.gardenStateVersion, let confirmed = editor.confirmed,
+                                  editor.state == .ready, editor.canReadInventory, !editor.showingCached {
+                            gardenCurrent = confirmed.stateVersion >= version
                         }
                         onConfirmedGrowth?()
                         onAccountProgression?(result.progression, result.wallet)
@@ -558,6 +569,10 @@ final class ActivitySyncCoordinator: ObservableObject {
                     try await refreshStatus()
                     await editor.refresh()
                     guard active, editor.state == .ready, !editor.showingCached else { throw URLError(.cannotLoadFromNetwork) }
+                    if operation.kind == .sync, let version = recovery.outcome.gardenStateVersion,
+                       (editor.confirmed?.stateVersion ?? -1) < version {
+                        throw URLError(.cannotLoadFromNetwork)
+                    }
                 }
                 if operation.kind == .sync,
                    let request = try? ActivityWire.decoder().decode(ActivitySyncRequest.self, from: operation.body),

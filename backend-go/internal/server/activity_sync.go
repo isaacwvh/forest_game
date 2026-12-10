@@ -156,7 +156,7 @@ func (s *Server) commitActivitySync(r *http.Request, tx pgx.Tx, owner Profile, g
 		}
 		stages = expeditionPlantStages(plants)
 	}
-	growth, err := simulateActivityGrowth(plants, days, frozen, at)
+	growth, err := simulateActivityGrowth(plants, days, frozen, at, !s.CompactStorage)
 	if err != nil {
 		return nil, err
 	}
@@ -214,6 +214,9 @@ func (s *Server) commitActivitySync(r *http.Request, tx pgx.Tx, owner Profile, g
 		return nil, err
 	}
 	if err := workouts.persist(ctx, tx, owner.ID, at); err != nil {
+		return nil, err
+	}
+	if err := growth.persistDaily(ctx, tx, owner.ID); err != nil {
 		return nil, err
 	}
 	if err := growth.persistTraces(ctx, tx); err != nil {
@@ -276,7 +279,7 @@ func (s *Server) commitActivitySync(r *http.Request, tx pgx.Tx, owner Profile, g
 	for _, day := range days {
 		results = append(results, day.syncDayResult)
 	}
-	createdRecap, err := saveActivityRecap(ctx, tx, g.owner, input.key, days, results, workouts.receipts, growth.summary, gems, steps/100-before.steps/100, at)
+	createdRecap, err := saveActivityRecap(ctx, tx, g.owner, input.key, days, results, workouts.receipts, growth.summary, gems, steps/100-before.steps/100, at, s.CompactStorage)
 	if err != nil {
 		return nil, err
 	}
@@ -289,6 +292,9 @@ func (s *Server) commitActivitySync(r *http.Request, tx pgx.Tx, owner Profile, g
 		"activityMetrics": metrics, "progression": progress, "wallet": wallet}
 	if mode == "compact" {
 		result["gardenId"] = g.id
+		if s.CompactStorage {
+			result["gardenStateVersion"] = g.state
+		}
 		result["replayed"] = false
 	} else {
 		garden, _, err := presentGarden(r, tx, g, catalog, config, view, nil)
@@ -308,7 +314,7 @@ func (s *Server) commitActivitySync(r *http.Request, tx pgx.Tx, owner Profile, g
 		result["baseGardenStateVersion"] = baseState
 		result["recap"], result["hasOtherPendingRecaps"] = createdRecap, hasOtherRecaps
 	}
-	return result, saveActivitySyncReceipt(r, tx, g, input, result)
+	return result, saveActivitySyncReceipt(r, tx, g, input, result, s.CompactStorage)
 }
 
 func advanceActivityProgress(ctx context.Context, tx pgx.Tx, owner string, before economyFacts, days []syncDay, growth growthResult, at time.Time) (steps, matured, version int64, metrics map[string]string, err error) {
@@ -433,7 +439,7 @@ func writeActivityLevelNotice(ctx context.Context, tx pgx.Tx, owner string, sour
 }
 
 func saveActivityRecap(ctx context.Context, tx pgx.Tx, owner string, input uuid.UUID, days []syncDay, results []syncDayResult, workouts []workoutReceipt,
-	plants []map[string]any, gems, xp int64, at time.Time) (*recap, error) {
+	plants []map[string]any, gems, xp int64, at time.Time, compactStorage bool) (*recap, error) {
 	credits := make([]uuid.UUID, 0, len(days))
 	isAccepted := false
 	for _, day := range days {
@@ -458,24 +464,39 @@ func saveActivityRecap(ctx context.Context, tx pgx.Tx, owner string, input uuid.
 		return nil, err
 	}
 	event, id := uuid.New(), uuid.New()
+	eventPayload := payload
+	if compactStorage {
+		eventPayload, err = json.Marshal(map[string]any{"compacted": 1, "kind": "activity_growth", "creditIds": credits})
+		if err != nil {
+			return nil, err
+		}
+	}
 	var batch pgx.Batch
 	batch.Queue("INSERT INTO reward_events(id,owner_id,request_id,accepted_at,payload) VALUES($1,$2,$3,$4,$5::jsonb)",
-		event, owner, input, at, json.RawMessage(payload))
+		event, owner, input, at, json.RawMessage(eventPayload))
 	batch.Queue("INSERT INTO reward_recaps(id,owner_id,event_id,created_at,payload) VALUES($1,$2,$3,$4,$5::jsonb)",
 		id, owner, event, at, json.RawMessage(payload))
 	return &recap{ID: id, CreatedAt: at.UTC(), Payload: payload}, tx.SendBatch(ctx, &batch).Close()
 }
 
-func saveActivitySyncReceipt(r *http.Request, tx pgx.Tx, g gardenRecord, input syncInput, result map[string]any) error {
+func saveActivitySyncReceipt(r *http.Request, tx pgx.Tx, g gardenRecord, input syncInput, result map[string]any, compactStorage bool) error {
 	recovery := 0
+	var response any = result
 	if r.Header.Get("X-Forest-Recovery") == "1" {
 		recovery = 1
+		if compactStorage {
+			response = nil
+		}
 	}
-	facts := map[string]any{"version": 1, "outcome": map[string]any{"requestId": input.key, "acceptedAt": result["acceptedAt"],
-		"recapId": result["recapId"], "gardenId": g.id}}
+	outcome := map[string]any{"requestId": input.key, "acceptedAt": result["acceptedAt"], "recapId": result["recapId"], "gardenId": g.id}
+	if compactStorage {
+		outcome["gardenStateVersion"] = g.state
+	}
+	facts := map[string]any{"version": 1, "outcome": outcome}
 	_, err := tx.Exec(r.Context(), `WITH boundary AS (SELECT clock_timestamp() AS at)
 		INSERT INTO api_requests (user_id,request_id,operation,payload_hash,response,completion,created_at,recovery_version,response_expires_at)
-		SELECT $1,$2,'activity_sync',$3,$4::jsonb,$5::jsonb,at,$6,CASE WHEN $6=1 THEN at+interval '30 days' END FROM boundary`,
-		g.owner, input.key, input.digest, result, facts, recovery)
+		SELECT $1,$2,'activity_sync',$3,$4::jsonb,$5::jsonb,at,$6,
+			CASE WHEN $6=1 AND $4::jsonb IS NOT NULL THEN at+interval '30 days' END FROM boundary`,
+		g.owner, input.key, input.digest, response, facts, recovery)
 	return err
 }

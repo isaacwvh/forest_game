@@ -98,21 +98,30 @@ type growthResult struct {
 	plants            []activityPlant
 	traces            []growthTrace
 	provenance        map[string]map[string]any
+	daily             []activityGrowthDay
 	summary           []map[string]any
 	facts             []gardenPlantFact
 	seedling, changed bool
 	matured           int64
 }
 
-func simulateActivityGrowth(plants []activityPlant, days []syncDay, snapshot *skillSnapshot, at time.Time) (growthResult, error) {
+type activityGrowthDay struct {
+	date           time.Time
+	rule           string
+	awarded, bonus *big.Int
+}
+
+func simulateActivityGrowth(plants []activityPlant, days []syncDay, snapshot *skillSnapshot, at time.Time, keepDetails bool) (growthResult, error) {
 	g := growthResult{plants: plants, provenance: make(map[string]map[string]any)}
 	for _, day := range days {
 		if day.CreditID == nil {
 			continue
 		}
+		daily := activityGrowthDay{date: day.date, rule: day.Rule, awarded: new(big.Int), bonus: new(big.Int)}
 		for i := range g.plants {
 			p := &g.plants[i]
-			trace, shared, err := p.applyActivity(day, snapshot.config, snapshot)
+			beforeBonus := p.skillBonus
+			trace, shared, err := p.applyActivity(day, snapshot.config, snapshot, keepDetails)
 			if err != nil {
 				return g, err
 			}
@@ -123,11 +132,35 @@ func simulateActivityGrowth(plants []activityPlant, days []syncDay, snapshot *sk
 				g.matured++
 				p.maturedAt = &at
 			}
-			g.provenance[trace.Provenance] = shared
-			g.traces = append(g.traces, trace)
+			if keepDetails {
+				g.provenance[trace.Provenance] = shared
+				g.traces = append(g.traces, trace)
+			} else {
+				daily.awarded.Add(daily.awarded, big.NewInt(trace.After-trace.Before))
+				daily.bonus.Add(daily.bonus, big.NewInt(p.skillBonus-beforeBonus))
+			}
+		}
+		if daily.awarded.Sign() != 0 || daily.bonus.Sign() != 0 {
+			g.daily = append(g.daily, daily)
 		}
 	}
 	return g, nil
+}
+
+func (g growthResult) persistDaily(ctx context.Context, tx pgx.Tx, owner string) error {
+	if len(g.daily) == 0 {
+		return nil
+	}
+	var batch pgx.Batch
+	for _, day := range g.daily {
+		batch.Queue(`INSERT INTO activity_growth_days(owner_id,game_date,rule_version,awarded,skill_bonus)
+			VALUES ($1,$2,$3,$4::text::numeric,$5::text::numeric)
+			ON CONFLICT (owner_id,game_date,rule_version) DO UPDATE
+			SET awarded=activity_growth_days.awarded+excluded.awarded,
+				skill_bonus=activity_growth_days.skill_bonus+excluded.skill_bonus`,
+			owner, day.date, day.rule, day.awarded.String(), day.bonus.String())
+	}
+	return tx.SendBatch(ctx, &batch).Close()
 }
 
 func (g *growthResult) refresh() {
@@ -152,7 +185,7 @@ func (p activityPlant) gardenFact(growth int64) gardenPlantFact {
 	return gardenPlantFact{p.id, numberString(growth), stage, p.attractions[stage], p.profiles.Attraction, p.skill}
 }
 
-func (p *activityPlant) applyActivity(day syncDay, config gardenStrategy, snapshot *skillSnapshot) (growthTrace, map[string]any, error) {
+func (p *activityPlant) applyActivity(day syncDay, config gardenStrategy, snapshot *skillSnapshot, keepDetails bool) (growthTrace, map[string]any, error) {
 	tr := growthTrace{Plant: p.id, Credit: *day.CreditID, Before: p.growth}
 	if p.maximum != p.thresholds["adult"] {
 		return tr, nil, &apiError{503, "unsupported_maturity_profile", "Terminal maturity must match the adult threshold"}
@@ -256,6 +289,14 @@ func (p *activityPlant) applyActivity(day syncDay, config gardenStrategy, snapsh
 	}
 	bonus := tr.After - tr.Before - neutralAward.Int64()
 	p.skillBonus += bonus
+	changedFraction := string(p.fraction["numerator"]) != string(afterFraction["numerator"]) ||
+		string(p.fraction["denominator"]) != string(afterFraction["denominator"])
+	p.changed = p.changed || p.growth != tr.Before || changedFraction
+	beforeFraction := p.fraction
+	p.fraction = afterFraction
+	if !keepDetails {
+		return tr, nil, nil
+	}
 	profile := func(ref packRef) map[string]any { return map[string]any{"id": ref.ID, "version": ref.Version} }
 	shared := map[string]any{
 		"profiles":    map[string]any{"growth": profile(p.profiles.Growth), "behaviour": profile(p.profiles.Behaviour), "attraction": profile(p.profiles.Attraction)},
@@ -283,11 +324,8 @@ func (p *activityPlant) applyActivity(day syncDay, config gardenStrategy, snapsh
 	tr.Provenance = hex.EncodeToString(digest[:])
 	tr.Context = map[string]any{"steps": day.WaterSteps, "metricQuantities": metricQuantities, "snapshotStage": p.stage(p.before),
 		"postActivityWaterMicroUnits": afterActivity, "calculatedMicroUnits": calculated.RatString(),
-		"beforeFraction": p.fraction, "afterFraction": afterFraction, "beforeStage": p.stage(tr.Before), "afterStage": p.stage(tr.After),
+		"beforeFraction": beforeFraction, "afterFraction": afterFraction, "beforeStage": p.stage(tr.Before), "afterStage": p.stage(tr.After),
 		"maturityClamped": clamped, "awardedMicroUnits": numberString(tr.After - tr.Before), "skillBonusGrowthMicroUnits": numberString(bonus)}
-	p.changed = p.changed || p.growth != tr.Before || string(p.fraction["numerator"]) != string(afterFraction["numerator"]) ||
-		string(p.fraction["denominator"]) != string(afterFraction["denominator"])
-	p.fraction = afterFraction
 	return tr, shared, nil
 }
 

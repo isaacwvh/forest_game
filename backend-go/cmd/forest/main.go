@@ -115,7 +115,15 @@ func run() error {
 		return errors.New("database pool unavailable")
 	}
 	defer pool.Close()
-	app := &server.Server{Pool: pool, Auth: verifier, Environment: environment}
+	compactStorage := false
+	if raw := os.Getenv("FOREST_COMPACT_STORAGE_ENABLED"); raw != "" {
+		var parseErr error
+		compactStorage, parseErr = strconv.ParseBool(raw)
+		if parseErr != nil {
+			return errors.New("FOREST_COMPACT_STORAGE_ENABLED must be a boolean")
+		}
+	}
+	app := &server.Server{Pool: pool, Auth: verifier, Environment: environment, CompactStorage: compactStorage}
 	handler := app.Handler()
 	if command == "worker" {
 		app.WorkerConfig, err = workerConfig(environment)
