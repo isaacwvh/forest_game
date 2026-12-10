@@ -816,7 +816,8 @@ final class ForestUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--fixture-health"]; app.launch()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 15)); app.buttons["Settings"].tap()
-        app.buttons["settings.developer"].tap(); app.buttons["developer.diagnostics.link"].tap()
+        tapSettingsLink("settings.developer", in: app)
+        app.buttons["developer.diagnostics.link"].tap()
         XCTAssertTrue(app.navigationBars["Diagnostics"].waitForExistence(timeout: 5))
     }
 
@@ -825,7 +826,9 @@ final class ForestUITests: XCTestCase {
         app.launchArguments = ["--fixture-health"]; app.launch()
         XCTAssertTrue(app.buttons["garden.info"].waitForExistence(timeout: 15))
         func inspect() throws -> [String] {
-            app.buttons["Settings"].tap(); app.buttons["settings.developer"].tap(); app.buttons["developer.diagnostics.link"].tap()
+            app.buttons["Settings"].tap()
+            tapSettingsLink("settings.developer", in: app)
+            app.buttons["developer.diagnostics.link"].tap()
             let loading = app.descendants(matching: .any).matching(identifier: "diagnostic.renderer.loading").firstMatch
             XCTAssertTrue(loading.waitForExistence(timeout: 5))
             expectation(for: NSPredicate(format: "value == %@", "false"), evaluatedWith: loading)
@@ -1008,7 +1011,7 @@ final class ForestUITests: XCTestCase {
         app.launchArguments = ["--fixture-health"]
         app.launch()
         app.buttons["Settings"].tap()
-        app.buttons["settings.developer"].tap()
+        tapSettingsLink("settings.developer", in: app)
         let connection = app.buttons["settings.connection"]
         XCTAssertTrue(connection.waitForExistence(timeout: 5))
         connection.tap()
@@ -1024,7 +1027,7 @@ final class ForestUITests: XCTestCase {
         XCTAssertTrue(app.buttons["garden.info"].waitForExistence(timeout: 15))
         app.buttons["Settings"].tap()
         app.buttons["settings.gameHelp"].tap()
-        app.buttons["garden.samplePlants"].tap()
+        tapSettingsLink("garden.samplePlants", in: app)
         XCTAssertTrue(app.navigationBars["Garden plants"].waitForExistence(timeout: 5))
         let firstPlant = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "garden.browser.")).firstMatch
         XCTAssertTrue(firstPlant.waitForExistence(timeout: 5))
@@ -1032,7 +1035,7 @@ final class ForestUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["plantDetails.stage"].waitForExistence(timeout: 5))
     }
 
-    func testGameplayAnimationSettingPersistsAcrossRelaunch() {
+    func testPerformanceTabKeepsAnimationSettingAcrossRelaunch() {
         let app = XCUIApplication()
         app.launchArguments = ["--fixture-health", "--fixture-garden"]
         let settings = app.buttons["Settings"]
@@ -1040,6 +1043,10 @@ final class ForestUITests: XCTestCase {
         func openSettings() {
             XCTAssertTrue(settings.waitForExistence(timeout: 15))
             settings.tap()
+            let performance = app.buttons["settings.performance"]
+            XCTAssertTrue(performance.waitForExistence(timeout: 5))
+            XCTAssertFalse(toggle.exists)
+            performance.tap()
             XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         }
 
@@ -1059,19 +1066,33 @@ final class ForestUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, initialValue)
     }
 
-    func testGameHelpKeepsControlsOutOfGardenInfoAndRevealsThemOnDemand() {
+    func testGameHelpOpensChapterAndReturnsToContents() {
         let app = XCUIApplication()
         app.launchArguments = ["--fixture-health", "--fixture-garden"]; app.launch()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 15))
         app.buttons["Settings"].tap()
         app.buttons["settings.gameHelp"].tap()
         XCTAssertTrue(app.navigationBars["Game help"].waitForExistence(timeout: 5))
-        let instructions = app.staticTexts["Drag to orbit · Pinch to zoom · Two fingers to pan"]
+        let instructions = app.staticTexts["Drag to orbit"]
         XCTAssertFalse(instructions.exists)
         app.buttons["help.controls"].tap()
+        let chapter = app.navigationBars["Garden controls"]
+        XCTAssertTrue(chapter.waitForExistence(timeout: 5))
         XCTAssertTrue(instructions.waitForExistence(timeout: 5))
-        app.buttons["help.controls"].tap()
+        chapter.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Game help"].waitForExistence(timeout: 5))
         XCTAssertFalse(instructions.exists)
+        XCTAssertTrue(app.buttons["help.visitors"].isHittable)
+        app.buttons["settings.account"].tap()
+        tapSettingsLink("settings.data", in: app)
+        XCTAssertTrue(app.navigationBars["Your data"].waitForExistence(timeout: 5))
+    }
+
+    private func tapSettingsLink(_ identifier: String, in app: XCUIApplication) {
+        let link = app.buttons[identifier]
+        for _ in 0..<4 where !link.isHittable { app.swipeUp() }
+        XCTAssertTrue(link.isHittable, "Expected to reach \(identifier)")
+        link.tap()
     }
 
     func testPackInspectionAndCancelledConfirmationsNeverMutateAndPurchaseKeepsQuantity() {

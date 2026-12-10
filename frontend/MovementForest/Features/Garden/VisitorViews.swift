@@ -506,24 +506,30 @@ struct VisitorRecoveryNotice: View {
 }
 
 @MainActor
-struct VisitorInformationSection: View {
+struct VisitorInformation: View {
     @ObservedObject var store: VisitorCoordinator
     var body: some View {
-        Section {
-            DisclosureGroup("Current visitor details") {
-                if let value = store.summary {
-                    Text("Last confirmed values").font(.caption).foregroundStyle(.secondary)
-                    QuantityDetailRow(metric: "attraction", title: "Garden attraction", value: ExactAmount.water(value.totalAttractionMicroUnits))
-                    QuantityDetailRow(metric: "offline_visitor_rate", title: "Away rate", value: "\(value.offlineVisitsPerHour) visits/hour")
-                    if let activeRate = value.activeVisitsPerHour {
-                        QuantityDetailRow(metric: "active_visitor_rate", title: "Active arrival target", value: "\(activeRate) visitors/hour")
-                    }
-                    if let seconds = value.secondsUntilFull {
-                        Text(seconds == 0 ? "Storage is full" : "About \(max(1, (seconds + 59) / 60)) minutes until full while away")
-                    } else { Text("Time to full is available while away and producing visits.") }
-                    Text("Hosted: \(value.hostedTotal) · Active \(value.hostedActive) · Collected \(value.hostedOffline)")
-                    if value.isFixture { Text("Development rates and rewards · provisional").font(.caption).foregroundStyle(.secondary) }
-                } else { Text("Visitor information is unavailable. Return to Garden and retry visitors.") }
+        VStack(alignment: .leading, spacing: 12) {
+            if let value = store.summary {
+                Text("Last confirmed values").font(.caption).foregroundStyle(JournalTheme.secondary)
+                QuantityDetailRow(metric: "attraction", title: "Garden attraction", value: ExactAmount.water(value.totalAttractionMicroUnits))
+                QuantityDetailRow(metric: "offline_visitor_rate", title: "Away rate", value: "\(value.offlineVisitsPerHour) visits/hour")
+                if let activeRate = value.activeVisitsPerHour {
+                    QuantityDetailRow(metric: "active_visitor_rate", title: "Active arrival target", value: "\(activeRate) visitors/hour")
+                }
+                if let seconds = value.secondsUntilFull {
+                    Text(seconds == 0 ? "Storage is full" : "About \(max(1, (seconds + 59) / 60)) minutes until full while away")
+                } else {
+                    Text("Time to full is available while away and producing visits.")
+                }
+                Text("Hosted: \(value.hostedTotal)")
+                Text("Active: \(value.hostedActive)")
+                Text("Collected: \(value.hostedOffline)")
+                if value.isFixture {
+                    Text("Provisional development rates and rewards").font(.caption).foregroundStyle(JournalTheme.secondary)
+                }
+            } else {
+                Text("Visitor information is unavailable. Return to Garden and retry visitors.")
             }
         }
     }

@@ -7,25 +7,41 @@ struct AccountScreen: View {
     @ObservedObject var connection: GardenConnection
     let catalog: any AssetCatalogProviding
     var body: some View {
-        Group {
-            if let auth = connection.authentication {
-                if auth.recoveringPassword {
-                    PasswordSettingsScreen(auth: auth)
-                } else {
-                    ManagedAccountScreen(auth: auth, connection: connection, catalog: catalog)
-                }
+        AccountContent(connection: connection, catalog: catalog) { EmptyView() }
+            .navigationTitle("Account & save")
+    }
+}
+
+struct AccountContent<Footer: View>: View {
+    @ObservedObject var connection: GardenConnection
+    let catalog: any AssetCatalogProviding
+    @ViewBuilder let footer: () -> Footer
+
+    var body: some View {
+        if let auth = connection.authentication {
+            if auth.recoveringPassword {
+                PasswordSettingsScreen(auth: auth)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        footer().padding(.horizontal, 20).background(JournalTheme.paper)
+                    }
             } else {
-                AuthJournalPage { AuthHeading(title: "Sign-in unavailable") }
+                ManagedAccountScreen(auth: auth, connection: connection, catalog: catalog, footer: footer())
             }
-        }.navigationTitle("Account & save")
+        } else {
+            AuthJournalPage {
+                AuthHeading(title: "Sign-in unavailable")
+                footer()
+            }
+        }
     }
 }
 
 @MainActor
-private struct ManagedAccountScreen: View {
+private struct ManagedAccountScreen<Footer: View>: View {
     @ObservedObject var auth: AuthenticationStore
     @ObservedObject var connection: GardenConnection
     let catalog: any AssetCatalogProviding
+    let footer: Footer
     @State private var username = ""
     @State private var displayName = ""
     @State private var signingIn = false
@@ -68,6 +84,7 @@ private struct ManagedAccountScreen: View {
                 AuthHeading(title: "Sign in")
                 Button("Sign in to an existing garden") { signingIn = true }.buttonStyle(.journalPrimary)
             }
+            footer
         }
         .sheet(isPresented: $signingIn, onDismiss: { Task { await connection.cancelStagedAccount() } }) {
             NavigationStack { AccountSignInScreen(connection: connection, auth: auth, catalog: catalog) { signingIn = false } }
