@@ -90,9 +90,59 @@ final class GardenStrategyTests: XCTestCase {
         let cases = try GardenStrategyContract.load().cases.map { ($0.name, $0.plants, $0.items, $0.context) }
         XCTAssertEqual(try GardenImpactChecks.run(cases), [])
     }
+
+    func testSkillsSummarizeWorkoutsAndConfirmedGrantDates() {
+        XCTAssertEqual(GardenSkillPresentationChecks.run(), [])
+    }
 }
 
 // Shared behavioral checks execute under XCTest and the portable Swift runner.
+enum GardenSkillPresentationChecks {
+    static func run() -> [String] {
+        let metrics = ["cycling", "hiking", "running", "strength_training", "swimming", "walking", "yoga"]
+        let plantID = UUID()
+        func workout(_ kind: String, id: String = "sporeline_surge_activity", amount: String = "0.04",
+                     recipient: UUID? = nil) -> APISkillSummary.Effect {
+            APISkillSummary.Effect(skillId: id, name: "Sporeline Surge", description: "", system: "growth",
+                scope: "activity", metric: "workout_minutes." + kind, operation: "percent", magnitude: amount,
+                stackingGroup: id, profileId: "fixture", profileVersion: 1, eligibleSourcePlantIds: [],
+                recipientPlantIds: [recipient ?? plantID])
+        }
+        func labels(_ effects: [APISkillSummary.Effect]) -> [String] {
+            GardenSkillGroup(name: "Sporeline Surge", effects: effects).bonuses
+        }
+        var failures: [String] = []
+        func check(_ passed: Bool, _ message: String) { if !passed { failures.append(message) } }
+        let expanded = metrics.map { workout($0) }
+        let percent = (Decimal(4) / 100).formatted(.percent.precision(.fractionLength(0...2)))
+        let allWorkouts = "+\(percent) water from all workouts"
+        check(labels(expanded) == [allWorkouts], "Equivalent workout effects collapse to one line")
+        check(labels([workout("*")]) == [allWorkouts], "Explicit wildcard presents as all workouts")
+        check(labels(expanded + [workout("running", id: "running", amount: "0.1")]).count == 2,
+              "Workout-specific effects remain visible beside a universal bonus")
+        let subset = Array(expanded.dropLast())
+        check(!labels(subset).contains(allWorkouts), "Partial workout coverage is not labeled all workouts")
+        check(!labels(subset + [workout("yoga", amount: "0.07")]).contains(allWorkouts),
+              "Unequal amounts cannot form a universal bonus")
+        check(!labels(subset + [workout("yoga", recipient: UUID())]).contains(allWorkouts),
+              "Unequal recipient sets cannot form a universal bonus")
+
+        var garden = APIGarden(gardenId: UUID(), width: 50, depth: 50, coordinateUnit: "unit",
+            gardenUnitMetres: 1, catalogVersion: "fixture", layoutVersion: 0, stateVersion: 0, plants: [])
+        let rain = GardenSkillGroup(name: "Morning Rain", effects: [])
+        let alignment = GardenSkillGroup(name: "Alignment of Worlds", effects: [])
+        check(rain.lastTriggeredGameDate(in: garden) == nil, "A missing receipt has no trigger date")
+        garden.dailyWater = [.init(gameDate: "2026-12-10", water: "5", plantCount: 2),
+                             .init(gameDate: "2026-12-09", water: "5", plantCount: 2)]
+        garden.stepTierWater = [.init(gameDate: "2026-12-08", tier: 6000, water: "5", plantCount: 1),
+                                .init(gameDate: "2026-12-09", tier: 2000, water: "3", plantCount: 1)]
+        check(rain.lastTriggeredGameDate(in: garden) == "2026-12-10", "Morning Rain shows only its latest confirmed game date")
+        check(alignment.lastTriggeredGameDate(in: garden) == "2026-12-09",
+              "Alignment of Worlds uses its own most recent game date without assuming input order")
+        return failures
+    }
+}
+
 enum GardenImpactChecks {
     typealias Fixture = (name: String, plants: [APIOwnedPlant], items: [APIOwnedItem], context: APIStrategyContext)
     static func run(_ cases: [Fixture]) throws -> [String] {

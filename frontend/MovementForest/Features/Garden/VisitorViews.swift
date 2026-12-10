@@ -443,10 +443,44 @@ struct VisitorSummaryHeader: View {
 }
 
 @MainActor
+struct VisitorBrowsingStatus: View {
+    @ObservedObject var store: VisitorCoordinator
+    let gardenConnection: GardenStatusLine?
+    let loadingPlants: Bool
+
+    var body: some View {
+        if let gardenConnection {
+            gardenConnection
+        } else if !store.connected, !VisitorRecoveryNotice.isDetailed(store), let message = store.gardenMessage {
+            let interrupted = message == "Visitors paused. " + PlayerMessage.connectionInterrupted
+            GardenStatusLine(message: interrupted ? "Connection interrupted · Visitors paused" : message,
+                symbol: "wifi.slash", retry: retry)
+        } else if loadingPlants {
+            GardenStatusLine(message: "Loading plants…", showsProgress: true)
+        } else if !store.connected, !VisitorRecoveryNotice.isDetailed(store) {
+            GardenStatusLine(message: store.summary == nil ? "Connecting visitors…" : "Visitors paused",
+                             retry: retry)
+        }
+    }
+
+    private var retry: GardenStatusLine.Retry {
+        .init(title: "Retry visitors", identifier: "visitors.retry", enabled: !store.busy) {
+            Task { await store.tick(force: true) }
+        }
+    }
+}
+
+@MainActor
 struct VisitorRecoveryNotice: View {
     @ObservedObject var store: VisitorCoordinator
+
+    static func isDetailed(_ store: VisitorCoordinator) -> Bool {
+        store.recoveryLocked || store.pending != nil ||
+            (store.gardenMessage != nil && store.feedback?.source != .visitorConnection)
+    }
+
     var body: some View {
-        if store.needsRecoveryNotice {
+        if Self.isDetailed(store) && store.needsRecoveryNotice {
             VStack(alignment: .leading, spacing: 6) {
                 if let message = store.gardenMessage {
                     Text(message).font(.caption).accessibilityIdentifier("visitors.status")

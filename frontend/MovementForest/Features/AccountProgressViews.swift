@@ -163,6 +163,7 @@ struct HomeAccountHeader: View {
     @ObservedObject var store: AccountSummaryStore
     var visitors: VisitorCoordinator?
     var attraction: String? = nil
+    var showsStatus = true
     var information: () -> Void = {}
     let openProfile: (ProfileSection) -> Void
     @Environment(\.dynamicTypeSize) private var textSize
@@ -178,12 +179,24 @@ struct HomeAccountHeader: View {
                     attraction: attraction, gems: AccountDisplay.gemBalance(store.snapshot?.wallet),
                     openGems: { openProfile(.currency) }, floatingActions: true, information: information, collect: {})
             }
-            if store.failed || store.showsSavedProgress {
-                AccountSummaryNotice(store: store).padding(.horizontal, 12).padding(.vertical, 6)
-                    .homeFloatingSurface().gardenOverlayTarget()
+            if showsStatus && (store.failed || store.showsSavedProgress) {
+                GardenStatusLine(message: statusMessage, symbol: "clock", retry: retry,
+                                 identifier: "home.accountProgress.status")
                     .padding(.leading, textSize.isAccessibilitySize ? 104 : 64).padding(.trailing, 56)
             }
         }
             .foregroundStyle(JournalTheme.ink).accessibilityIdentifier("home.accountProgress")
+    }
+
+    private var statusMessage: String {
+        if !store.failed { return "Showing saved progress" }
+        return store.snapshot == nil ? "Account progress couldn’t load" : "Showing saved progress · Refresh unavailable"
+    }
+
+    private var retry: GardenStatusLine.Retry? {
+        guard store.failed else { return nil }
+        return .init(title: "Retry account progress", identifier: "accountProgress.retry", enabled: !store.refreshing) {
+            Task { await store.refresh() }
+        }
     }
 }

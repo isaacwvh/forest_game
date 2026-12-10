@@ -31,7 +31,7 @@ struct GardenScreen: View {
                             GardenActionButton(title: "Garden info", symbol: "info.circle", identifier: "garden.info") { informationPresented = true }
                                 .gardenOverlayTarget()
                         }
-                        if renderer.isLoading { ProgressView("Loading plants…").allowsHitTesting(false) }
+                        if renderer.isLoading { GardenStatusLine(message: "Loading plants…", showsProgress: true) }
                         if !renderer.errors.isEmpty {
                             Button { errorsPresented = true } label: {
                                 Label("Some plants need attention", systemImage: "exclamationmark.triangle").frame(minHeight: 44)

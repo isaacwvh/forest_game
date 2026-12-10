@@ -66,3 +66,8 @@ let regressions = try GardenImpactChecks.run(contract.cases.map { ($0.name, $0.p
 for failure in regressions { FileHandle.standardError.write(Data(("FAIL: " + failure + "\n").utf8)) }
 precondition(regressions.isEmpty, "Action impact regressions failed")
 print("PASS: action impacts for first/last/duplicate plant and item sources, counts, conditions, subsets, caps and exact precision.")
+
+let presentation = GardenSkillPresentationChecks.run()
+for failure in presentation { FileHandle.standardError.write(Data(("FAIL: " + failure + "\n").utf8)) }
+precondition(presentation.isEmpty, "Garden Skills presentation regressions failed")
+print("PASS: consolidated workout coverage, specific skill bonuses and confirmed benefit dates.")

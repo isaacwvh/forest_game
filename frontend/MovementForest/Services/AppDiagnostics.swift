@@ -115,6 +115,8 @@ final class DiagnosticHistory: ObservableObject {
 
 /// User-facing failures never expose a transport payload or internal verification detail.
 enum PlayerMessage {
+    static let connectionInterrupted = "Connection interrupted. Check your connection and try again."
+
     static func recordFailure(_ category: String, _ error: Error, requestID: String? = nil, scope: String? = nil) {
         let value = error as NSError
         var detail = (error as? APIError).map { "HTTP \($0.status) \($0.code)" }
@@ -162,7 +164,7 @@ enum PlayerMessage {
         if let error = error as? URLError {
             switch error.code {
             case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost:
-                return "Connection interrupted. Check your connection and try again."
+                return connectionInterrupted
             default: break
             }
         }

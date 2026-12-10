@@ -34,6 +34,7 @@ struct ConnectedGardenScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.gardenHomeChrome) private var chrome
 
     private var visitorEligible: Bool {
         active && visible && phase == .active && sheet == nil && itemInspection == nil && store.canPresentVisitors
@@ -64,7 +65,8 @@ struct ConnectedGardenScreen: View {
     var body: some View {
         Group {
             if let garden = store.editorRendered {
-                GardenViewportLayout(compact: verticalSizeClass == .compact, editing: store.editing) {
+                GardenViewportLayout(compact: verticalSizeClass == .compact, editing: store.editing,
+                                     browsingNotice: chrome.enabled ? AnyView(browsingNotice) : nil) {
                     GardenSceneView(renderer: renderer, garden: garden, catalog: catalog,
                                     motionEnabled: !reduceMotion, gardenAnimationsEnabled: gardenAnimationsEnabled,
                                     active: active && visible && phase == .active && sheet == nil && itemInspection == nil,
@@ -225,42 +227,41 @@ struct ConnectedGardenScreen: View {
 
     private var browsingStatus: some View {
         VStack(spacing: 8) {
+            if let accountSummary = accountSummary {
+                HomeAccountHeader(store: accountSummary, visitors: visitors,
+                    attraction: (store.confirmed?.totalAttractionMicroUnits).map { JournalAmount.water($0) },
+                    showsStatus: !store.showingCached,
+                    information: { sheet = .information }, openProfile: openProfile)
+            } else {
+                visitorHeader
+            }
+            if !chrome.enabled { browsingNotice }
             if let issue = store.draftPersistenceIssue {
                 Text(issue).font(.caption).padding(10).homeFloatingSurface().gardenOverlayTarget()
                     .padding(.leading, textSize.isAccessibilitySize ? 104 : 64).padding(.trailing, 56)
             }
-            if let accountSummary = accountSummary {
-                HomeAccountHeader(store: accountSummary, visitors: visitors,
-                    attraction: (store.confirmed?.totalAttractionMicroUnits).map { JournalAmount.water($0) },
-                    information: { sheet = .information }, openProfile: openProfile)
-                if let visitors = visitors {
-                    VisitorRecoveryNotice(store: visitors)
-                        .padding(.leading, textSize.isAccessibilitySize ? 104 : 64).padding(.trailing, 56)
-                }
-            } else {
-                visitorHeader
+            if let visitors {
+                VisitorRecoveryNotice(store: visitors)
+                    .padding(.leading, textSize.isAccessibilitySize ? 104 : 64).padding(.trailing, 56)
             }
-            if store.showingCached || store.gardenMessage != nil ||
-                store.state == .unknown || store.state == .authenticationRequired || store.recoveryLocked ||
-                !renderer.errors.isEmpty || renderer.isLoading || renderer.visitorAssetIssue != nil {
+            if detailedGardenStatus || !renderer.errors.isEmpty || renderer.visitorAssetIssue != nil {
                 VStack(alignment: .leading, spacing: 6) {
-                    if store.showingCached {
+                    if store.showingCached && detailedGardenStatus {
                         Label("Saved garden, Values last confirmed", systemImage: "wifi.slash").font(.caption)
                     }
-                    if let message = store.gardenMessage {
+                    if detailedGardenStatus, let message = store.gardenMessage {
                         Text(message).font(.callout).accessibilityIdentifier("editor.status")
                     }
                     if store.state == .unknown {
                         Button("Retry saved edit") { Task { await store.retryPending() } }
                             .buttonStyle(.journalSecondary)
                             .frame(minHeight: 44).accessibilityIdentifier("editor.retry")
-                    } else if store.state == .blocked && !store.recoveryLocked && store.pending == nil {
+                    } else if detailedGardenStatus && store.state == .blocked && !store.recoveryLocked && store.pending == nil {
                         Button("Refresh garden") { Task { await store.refresh() } }.buttonStyle(.journalSecondary).frame(minHeight: 44)
                     }
                     if store.state == .authenticationRequired || store.recoveryLocked {
                         Text("Sign in again through Settings → Account and sign-in. Your saved requests are retained.").font(.caption)
                     }
-                    if renderer.isLoading { ProgressView("Loading plants…") }
                     if renderer.visitorAssetIssue != nil {
                         Text("Butterfly artwork is unavailable. You can still welcome visitors.").font(.caption)
                         Button("Retry visitor artwork") { renderer.setVisitors(visitors) }.buttonStyle(.journalSecondary).frame(minHeight: 44)
@@ -275,6 +276,35 @@ struct ConnectedGardenScreen: View {
         }.padding(.bottom, accountSummary == nil ? 8 : 0)
     }
 
+    private var detailedGardenStatus: Bool {
+        store.state == .unknown || store.state == .authenticationRequired || store.recoveryLocked ||
+            (store.gardenMessage != nil && store.feedback?.source != .gardenRead)
+    }
+
+    private var gardenConnectionNotice: GardenStatusLine? {
+        guard !detailedGardenStatus else { return nil }
+        let canRetry = store.state == .blocked && store.pending == nil
+        guard store.showingCached || canRetry else { return nil }
+        let interrupted = store.gardenMessage == PlayerMessage.connectionInterrupted
+        let message = store.showingCached
+            ? (interrupted ? "Offline · Showing saved garden" : "Showing saved garden")
+            : (interrupted ? "Connection interrupted" : "Garden couldn’t refresh")
+        return GardenStatusLine(message: message, symbol: interrupted ? "wifi.slash" : "clock",
+            retry: canRetry ? .init(title: "Refresh garden", identifier: "garden.status.retry") {
+                Task { await store.refresh() }
+            } : nil)
+    }
+
+    @ViewBuilder private var browsingNotice: some View {
+        if !detailedGardenStatus, let visitors {
+            VisitorBrowsingStatus(store: visitors, gardenConnection: gardenConnectionNotice, loadingPlants: renderer.isLoading)
+        } else if let notice = gardenConnectionNotice {
+            notice
+        } else if !detailedGardenStatus && renderer.isLoading {
+            GardenStatusLine(message: "Loading plants…", showsProgress: true)
+        }
+    }
+
     private var visitorHeader: some View {
         VStack(spacing: 8) {
             if let visitors = visitors {
@@ -282,8 +312,6 @@ struct ConnectedGardenScreen: View {
                     attraction: (store.confirmed?.totalAttractionMicroUnits).map { JournalAmount.water($0) },
                     showsTokens: accountSummary?.snapshot == nil,
                     floatingActions: true, information: { sheet = .information })
-                VisitorRecoveryNotice(store: visitors)
-                    .padding(.leading, textSize.isAccessibilitySize ? 104 : 64).padding(.trailing, 56)
             } else {
                 GardenSummaryHeader(attraction: (store.confirmed?.totalAttractionMicroUnits).map { JournalAmount.water($0) },
                     showsTokens: accountSummary?.snapshot == nil,
@@ -331,7 +359,7 @@ struct ConnectedGardenScreen: View {
             } else if store.state == .authenticationRequired {
                 Text("Sign in again through Settings → Account and sign-in. Your saved requests are retained.").font(.caption)
             }
-            if renderer.isLoading { ProgressView("Loading plants…") }
+            if renderer.isLoading { GardenStatusLine(message: "Loading plants…", showsProgress: true) }
             if renderer.visitorAssetIssue != nil {
                 Text("Butterfly artwork is unavailable. You can still welcome visitors.").font(.caption)
                 Button("Retry visitor artwork") { renderer.setVisitors(visitors) }.buttonStyle(.journalSecondary).frame(minHeight: 44)

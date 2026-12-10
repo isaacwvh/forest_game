@@ -10,9 +10,84 @@ struct GardenSkillGroup: Identifiable {
         return Set(effects.flatMap { $0.eligibleSourcePlantIds + ($0.eligibleSourceItemIds ?? []) })
     }
     var bonuses: [String] {
-        let labels = effects.map { $0.bonusText + GardenStrategyCopy.recipientSuffix(rule(for: $0)) }
-        return Array(Set(labels.isEmpty ? availability?.rules.map(\.description) ?? [] : labels)).sorted()
+        if effects.isEmpty { return Array(Set(availability?.rules.map(\.description) ?? [])).sorted() }
+        var labels = Set<String>()
+        var workouts: [APISkillSummary.Effect] = []
+        for effect in effects {
+            if effect.scope == "activity", effect.operation == "percent", effect.metric?.hasPrefix("workout_minutes.") == true {
+                workouts.append(effect)
+            } else {
+                labels.insert(benefit(effect))
+            }
+        }
+        for group in Dictionary(grouping: workouts, by: WorkoutBonus.init).values {
+            guard let first = group.first else { continue }
+            let metrics = Set(group.compactMap(\.metric))
+            if metrics.contains("workout_minutes.*") || Self.supportedWorkouts.isSubset(of: metrics) {
+                if let amount = Self.amount(first.magnitude) {
+                    let percent = amount.formatted(.percent.precision(.fractionLength(0...2)))
+                    labels.insert("+\(percent) water from all workouts" + recipient(first))
+                    continue
+                }
+            }
+            labels.formUnion(group.map(benefit))
+        }
+        return labels.sorted()
     }
+
+    // Older and current servers expand all-workout effects to these activity metrics.
+    private static let supportedWorkouts: Set<String> = [
+        "workout_minutes.cycling", "workout_minutes.hiking", "workout_minutes.running",
+        "workout_minutes.strength_training", "workout_minutes.swimming", "workout_minutes.walking",
+        "workout_minutes.yoga"
+    ]
+
+    private struct WorkoutBonus: Hashable {
+        let skillId: String
+        let profileId: String
+        let profileVersion: Int
+        let stackingGroup: String
+        let stepBand: String?
+        let magnitude: Decimal?
+        let recipients: Set<UUID>
+
+        init(_ effect: APISkillSummary.Effect) {
+            skillId = effect.skillId
+            profileId = effect.profileId
+            profileVersion = effect.profileVersion
+            stackingGroup = effect.stackingGroup
+            stepBand = effect.stepBand
+            magnitude = GardenSkillGroup.amount(effect.magnitude)
+            recipients = Set(effect.recipientPlantIds)
+        }
+    }
+
+    private static func amount(_ value: String) -> Decimal? {
+        Decimal(string: value, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private func recipient(_ effect: APISkillSummary.Effect) -> String {
+        let definition = rule(for: effect)
+        if definition?.target == "all_planted_plants" { return " for all planted plants" }
+        return GardenStrategyCopy.recipientSuffix(definition)
+    }
+
+    private func benefit(_ effect: APISkillSummary.Effect) -> String {
+        guard let amount = Self.amount(effect.magnitude) else { return effect.bonusText }
+        switch effect.scope {
+        case "daily_water": return "+\(GardenStrategyCopy.number(amount)) water per eligible planted plant daily"
+        case "step_tier_water": return "Up to +\(GardenStrategyCopy.number(amount)) water per eligible planted plant daily"
+        case "attraction_garden": return effect.bonusText.replacingOccurrences(of: " attraction", with: " garden attraction")
+        default: return effect.bonusText + recipient(effect)
+        }
+    }
+
+    func lastTriggeredGameDate(in garden: APIGarden?) -> String? {
+        if name == "Morning Rain" { return garden?.dailyWater?.map(\.gameDate).max() }
+        if name == "Alignment of Worlds" { return garden?.stepTierWater?.map(\.gameDate).max() }
+        return nil
+    }
+
     func rule(for effect: APISkillSummary.Effect) -> APIGardenSkillDefinition? {
         availability?.rules.first { $0.id == effect.skillId }
     }
@@ -340,10 +415,14 @@ struct GardenSkillsPage: View {
                         .font(.caption).foregroundStyle(JournalTheme.secondary)
                 }
                 if groups.isEmpty { Text("No active skills").foregroundStyle(JournalTheme.secondary) }
-                ForEach(groups) { group in
-                    skill(group).padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(JournalTheme.sage.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+                if !groups.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(groups) { group in
+                            if group.id != groups.first?.id { Divider() }
+                            skill(group).padding(.vertical, 9)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                 }
                 if let evaluation = evaluation {
                     ForEach(evaluation.limitNotices ?? [], id: \.self) { Text($0).font(.caption) }
@@ -351,16 +430,6 @@ struct GardenSkillsPage: View {
                         DisclosureGroup("Boost cap reached") { Text(evaluation.skillSummary.caps.description).font(.footnote) }
                     }
                 } else { Text("Current effects unavailable. Refresh your garden.").font(.caption) }
-                if let grants = store.confirmed?.dailyWater, !grants.isEmpty {
-                    JournalSectionHeading(title: "Recent Morning Rain")
-                    ForEach(grants) { grant in Text("\(grant.gameDate): +\(grant.water) water across \(grant.plantCount) plants").font(.callout) }
-                }
-                if let grants = store.confirmed?.stepTierWater, !grants.isEmpty {
-                    JournalSectionHeading(title: "Recent Alignment of Worlds")
-                    ForEach(grants) { grant in
-                        Text("\(grant.gameDate), \(grant.tier) steps: +\(grant.water) water across \(grant.plantCount) plants").font(.callout)
-                    }
-                }
                 if store.showingCached { Text("Last confirmed context").font(.caption).foregroundStyle(JournalTheme.secondary) }
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .padding(20)
@@ -399,7 +468,10 @@ struct GardenSkillsPage: View {
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(group.name).font(.headline)
-                ForEach(group.bonuses, id: \.self) { Text($0).font(.subheadline).foregroundStyle(JournalTheme.secondary) }
+                ForEach(group.bonuses, id: \.self) { Text($0).font(.footnote).foregroundStyle(JournalTheme.secondary) }
+                if !store.editing, let gameDate = group.lastTriggeredGameDate(in: store.confirmed) {
+                    Text("Last triggered \(gameDate)").font(.caption).foregroundStyle(JournalTheme.secondary)
+                }
             }.fixedSize(horizontal: false, vertical: true)
         }.accessibilityIdentifier("garden.skill.\(group.effects.first?.skillId ?? group.availability?.rules.first?.id ?? group.name)")
     }

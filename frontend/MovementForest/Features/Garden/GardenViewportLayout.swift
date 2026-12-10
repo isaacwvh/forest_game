@@ -6,6 +6,7 @@ import SwiftUI
 struct GardenViewportLayout<Scene: View, Status: View, Controls: View>: View {
     let compact: Bool
     var editing = false
+    var browsingNotice: AnyView? = nil
     @Environment(\.gardenBottomNavigationTop) private var navigationTop
     @Environment(\.gardenHomeChrome) private var chrome
     @Environment(\.dynamicTypeSize) private var textSize
@@ -49,6 +50,14 @@ struct GardenViewportLayout<Scene: View, Status: View, Controls: View>: View {
                             status()
                             ScrollView { status() }
                         }.frame(maxHeight: top, alignment: .top).clipped()
+                    }
+                }
+                .overlay(alignment: .top) {
+                    if !editing && chrome.enabled, let browsingNotice {
+                        browsingNotice
+                            .padding(.leading, textSize.isAccessibilitySize ? 104 : 64)
+                            .padding(.trailing, 60)
+                            .padding(.top, insets.top + navigationHeight + metricsHeight + 4)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -122,6 +131,61 @@ struct GardenViewportLayout<Scene: View, Status: View, Controls: View>: View {
             }
             status()
         }.padding(.top, insets.top)
+    }
+}
+
+struct GardenStatusLine: View {
+    struct Retry {
+        let title: String
+        let identifier: String
+        var enabled = true
+        let action: () -> Void
+    }
+
+    let message: String
+    var symbol: String? = nil
+    var showsProgress = false
+    var retry: Retry? = nil
+    var identifier = "garden.status"
+    @Environment(\.colorSchemeContrast) private var contrast
+    private let ink = Color(red: 0.50, green: 0.16, blue: 0.12)
+
+    private var label: some View {
+        HStack(spacing: 5) {
+            if showsProgress {
+                ProgressView().controlSize(.small).tint(ink).accessibilityHidden(true)
+            } else if let symbol {
+                Image(systemName: symbol).accessibilityHidden(true)
+            }
+            Text(message).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(identifier)
+        }
+        .padding(.horizontal, contrast == .increased ? 4 : 0)
+        .background(contrast == .increased ? JournalTheme.paper : Color.clear, in: Capsule())
+        .allowsHitTesting(false)
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            label
+            if let retry {
+                Button(action: retry.action) {
+                    Text("Retry").fontWeight(.semibold)
+                        .padding(.horizontal, contrast == .increased ? 4 : 0)
+                        .background(contrast == .increased ? JournalTheme.paper : Color.clear, in: Capsule())
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!retry.enabled)
+                .accessibilityLabel(retry.title)
+                .accessibilityIdentifier(retry.identifier)
+                .gardenOverlayTarget()
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(ink)
     }
 }
 

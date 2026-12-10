@@ -56,6 +56,7 @@ private struct ViewportTestScreen: View {
 final class GardenViewportTests: XCTestCase {
     func testFloatingHomeFillsSafeAreasAndKeepsClearGardenTargets() async throws {
         var sceneFrame = CGRect.zero
+        var noticeFrame = CGRect.zero
         var exclusions: [CGRect] = []
         let navigation = HStack {
             Button("Level") {}.frame(width: 120, height: 44).gardenOverlayTarget()
@@ -68,7 +69,12 @@ final class GardenViewportTests: XCTestCase {
                 Button("Tab") {}.frame(maxWidth: .infinity, minHeight: 50).gardenOverlayTarget()
             }
         }.padding(.horizontal, 12)
-        let content = GardenViewportLayout(compact: false) {
+        let notice = GardenStatusLine(message: "Offline · Showing saved garden", symbol: "wifi.slash",
+            retry: .init(title: "Refresh garden", identifier: "garden.status.retry", action: {}))
+            .background(GeometryReader { geometry in
+                Color.clear.preference(key: PopupTestBounds.self, value: ["notice": geometry.frame(in: .global)])
+            })
+        let content = GardenViewportLayout(compact: false, browsingNotice: AnyView(notice)) {
             Color.clear.background(GeometryReader { geometry in
                 Color.clear.preference(key: PopupTestBounds.self, value: ["scene": geometry.frame(in: .global)])
             })
@@ -80,7 +86,10 @@ final class GardenViewportTests: XCTestCase {
         } controls: { EmptyView() }
         .environment(\.gardenHomeChrome, GardenHomeChrome(enabled: true,
             navigation: AnyView(navigation), shortcuts: AnyView(shortcuts), bottom: AnyView(bottom)))
-        .onPreferenceChange(PopupTestBounds.self) { sceneFrame = $0["scene"] ?? .zero }
+        .onPreferenceChange(PopupTestBounds.self) {
+            sceneFrame = $0["scene"] ?? .zero
+            noticeFrame = $0["notice"] ?? .zero
+        }
         .onPreferenceChange(GardenOverlayFrames.self) { exclusions = $0 }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -88,7 +97,7 @@ final class GardenViewportTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         for _ in 0..<100 {
-            if sceneFrame.height > 0 && !exclusions.isEmpty { break }
+            if sceneFrame.height > 0 && noticeFrame.height > 0 && !exclusions.isEmpty { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertEqual(sceneFrame.height, window.bounds.height, accuracy: 1)
@@ -98,6 +107,12 @@ final class GardenViewportTests: XCTestCase {
         XCTAssertFalse(exclusions.contains { $0.contains(middle) })
         XCTAssertTrue(exclusions.allSatisfy { $0.width < sceneFrame.width - 1 },
                       "Only individual controls may exclude visitor/camera targets")
+        let localNotice = noticeFrame.offsetBy(dx: -sceneFrame.minX, dy: -sceneFrame.minY)
+        let retryFrames = exclusions.filter { localNotice.contains(CGPoint(x: $0.midX, y: $0.midY)) }
+        XCTAssertEqual(retryFrames.count, 1, "The status line excludes only the Retry target")
+        let retry = try XCTUnwrap(retryFrames.first)
+        XCTAssertGreaterThanOrEqual(retry.height, 44)
+        XCTAssertLessThan(retry.width, localNotice.width)
     }
 
     func testPopupStaysAboveNavigationWithoutReservingGardenSpace() async throws {
