@@ -91,14 +91,16 @@ final class GardenStrategyTests: XCTestCase {
         XCTAssertEqual(try GardenImpactChecks.run(cases), [])
     }
 
-    func testSkillsSummarizeWorkoutsAndConfirmedGrantDates() {
-        XCTAssertEqual(GardenSkillPresentationChecks.run(), [])
+    func testSkillsSummarizeWorkoutsAndConfirmedGrantDates() throws {
+        let fixture = try XCTUnwrap(GardenStrategyContract.load().cases.first { $0.name == "adult_ironheart" })
+        let ironHeart = try GardenStrategyEvaluator.evaluate(plants: fixture.plants, items: fixture.items, context: fixture.context)
+        XCTAssertEqual(GardenSkillPresentationChecks.run(ironHeart: ironHeart), [])
     }
 }
 
 // Shared behavioral checks execute under XCTest and the portable Swift runner.
 enum GardenSkillPresentationChecks {
-    static func run() -> [String] {
+    static func run(ironHeart: GardenStrategyEvaluation) -> [String] {
         let metrics = ["cycling", "hiking", "running", "strength_training", "swimming", "walking", "yoga"]
         let plantID = UUID()
         func workout(_ kind: String, id: String = "sporeline_surge_activity", amount: String = "0.04",
@@ -126,6 +128,15 @@ enum GardenSkillPresentationChecks {
               "Unequal amounts cannot form a universal bonus")
         check(!labels(subset + [workout("yoga", recipient: UUID())]).contains(allWorkouts),
               "Unequal recipient sets cannot form a universal bonus")
+        check(!labels(subset + [workout("yoga", id: "yoga_only")]).contains(allWorkouts),
+              "Separate stacking groups cannot form a universal bonus")
+
+        let ironResolve = GardenSkillGroup.groups(in: ironHeart).first { $0.name == "Iron Resolve" }
+        let ironPercent = (Decimal(8) / 100).formatted(.percent.precision(.fractionLength(0...2)))
+        check(Set(ironResolve?.effects.map(\.skillId) ?? []).count == metrics.count,
+              "Iron Resolve fixture has a distinct effect ID for every workout")
+        check(ironResolve?.bonuses == ["+\(ironPercent) water from all workouts"],
+              "Iron Resolve presents all of its workout effects as one compact line")
 
         var garden = APIGarden(gardenId: UUID(), width: 50, depth: 50, coordinateUnit: "unit",
             gardenUnitMetres: 1, catalogVersion: "fixture", layoutVersion: 0, stateVersion: 0, plants: [])

@@ -67,7 +67,9 @@ for failure in regressions { FileHandle.standardError.write(Data(("FAIL: " + fai
 precondition(regressions.isEmpty, "Action impact regressions failed")
 print("PASS: action impacts for first/last/duplicate plant and item sources, counts, conditions, subsets, caps and exact precision.")
 
-let presentation = GardenSkillPresentationChecks.run()
+let ironFixture = contract.cases.first { $0.name == "adult_ironheart" }!
+let ironHeart = try GardenStrategyEvaluator.evaluate(plants: ironFixture.plants, items: ironFixture.items, context: ironFixture.context)
+let presentation = GardenSkillPresentationChecks.run(ironHeart: ironHeart)
 for failure in presentation { FileHandle.standardError.write(Data(("FAIL: " + failure + "\n").utf8)) }
 precondition(presentation.isEmpty, "Garden Skills presentation regressions failed")
 print("PASS: consolidated workout coverage, specific skill bonuses and confirmed benefit dates.")

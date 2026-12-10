@@ -20,17 +20,18 @@ struct GardenSkillGroup: Identifiable {
                 labels.insert(benefit(effect))
             }
         }
-        for group in Dictionary(grouping: workouts, by: WorkoutBonus.init).values {
-            guard let first = group.first else { continue }
+        let workoutGroups = Dictionary(grouping: workouts) { effect in
+            WorkoutBonus(effect, recipientSuffix: GardenStrategyCopy.recipientSuffix(rule(for: effect)))
+        }
+        for (bonus, group) in workoutGroups {
             let metrics = Set(group.compactMap(\.metric))
-            if metrics.contains("workout_minutes.*") || Self.supportedWorkouts.isSubset(of: metrics) {
-                if let amount = Self.amount(first.magnitude) {
-                    let percent = amount.formatted(.percent.precision(.fractionLength(0...2)))
-                    labels.insert("+\(percent) water from all workouts" + recipient(first))
-                    continue
-                }
+            if let amount = bonus.magnitude,
+               metrics.contains("workout_minutes.*") || Self.supportedWorkouts.isSubset(of: metrics) {
+                let percent = amount.formatted(.percent.precision(.fractionLength(0...2)))
+                labels.insert("+\(percent) water from all workouts" + bonus.recipientSuffix)
+            } else {
+                labels.formUnion(group.map(benefit))
             }
-            labels.formUnion(group.map(benefit))
         }
         return labels.sorted()
     }
@@ -43,22 +44,23 @@ struct GardenSkillGroup: Identifiable {
     ]
 
     private struct WorkoutBonus: Hashable {
-        let skillId: String
         let profileId: String
         let profileVersion: Int
+        // Skills such as Iron Resolve have one effect ID per workout in the same stacking group.
         let stackingGroup: String
         let stepBand: String?
         let magnitude: Decimal?
         let recipients: Set<UUID>
+        let recipientSuffix: String
 
-        init(_ effect: APISkillSummary.Effect) {
-            skillId = effect.skillId
+        init(_ effect: APISkillSummary.Effect, recipientSuffix: String) {
             profileId = effect.profileId
             profileVersion = effect.profileVersion
             stackingGroup = effect.stackingGroup
             stepBand = effect.stepBand
             magnitude = GardenSkillGroup.amount(effect.magnitude)
             recipients = Set(effect.recipientPlantIds)
+            self.recipientSuffix = recipientSuffix
         }
     }
 
