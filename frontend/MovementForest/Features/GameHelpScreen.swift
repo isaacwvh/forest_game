@@ -85,10 +85,6 @@ private enum GameHelpChapter: String, CaseIterable {
         case .growth: return .water
         }
     }
-
-    var next: Self? {
-        Self.allCases.drop(while: { $0 != self }).dropFirst().first
-    }
 }
 
 private struct GameHelpChapterPage: View {
@@ -98,16 +94,6 @@ private struct GameHelpChapterPage: View {
         AuthJournalPage {
             illustration
             VStack(alignment: .leading, spacing: 16) { instructions }
-            if let next = chapter.next {
-                NavigationLink(value: next) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Next chapter").font(.caption)
-                        Text(next.title)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                .buttonStyle(.journalSecondary)
-            }
         }
         .navigationTitle(chapter.title)
     }

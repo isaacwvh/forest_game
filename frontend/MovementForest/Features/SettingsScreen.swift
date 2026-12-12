@@ -6,7 +6,6 @@ struct SettingsScreen: View {
     @ObservedObject var connection: GardenConnection
     var sampleGarden: GardenSnapshot? = nil
     @State private var selectedTab: SettingsTab = .account
-    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,36 +28,36 @@ struct SettingsScreen: View {
     }
 
     private var tabBar: some View {
-        let stacked = textSize >= .xxxLarge
-        let layout = stacked ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
-        return layout {
-            ForEach(SettingsTab.allCases, id: \.self) { tab in
-                let selected = tab == selectedTab
-                let labelLayout = stacked ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 4))
-                Button {
-                    selectedTab = tab
-                } label: {
-                    labelLayout {
-                        Image(systemName: tab.symbol).accessibilityHidden(true)
-                        Text(tab.title).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 4).padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .foregroundStyle(selected ? JournalTheme.paper : JournalTheme.ink)
-                    .background(selected ? JournalTheme.action : .clear, in: RoundedRectangle(cornerRadius: 8))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("settings.\(tab.rawValue)")
-            }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) { tabButtons(singleLine: true) }
+            VStack(spacing: 4) { tabButtons(singleLine: false) }
         }
         .padding(4)
         .background(JournalTheme.sage, in: RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 20).padding(.vertical, 8)
+        .padding(.horizontal, 16).padding(.vertical, 4)
         .frame(maxWidth: 560)
+    }
+
+    private func tabButtons(singleLine: Bool) -> some View {
+        ForEach(SettingsTab.allCases, id: \.self) { tab in
+            let selected = tab == selectedTab
+            Button {
+                selectedTab = tab
+            } label: {
+                Text(tab.title)
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: singleLine, vertical: true)
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(selected ? JournalTheme.paper : JournalTheme.ink)
+                    .background(selected ? JournalTheme.action : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("settings.\(tab.rawValue)")
+        }
     }
 
     private var accountLinks: some View {
@@ -105,17 +104,9 @@ private enum SettingsTab: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .account: return "Account & save"
+        case .account: return "Account"
         case .gameHelp: return "Game help"
         case .performance: return "Performance"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .account: return "person.crop.circle"
-        case .gameHelp: return "book"
-        case .performance: return "speedometer"
         }
     }
 }
@@ -126,22 +117,20 @@ private struct PerformanceSettingsPage: View {
     var body: some View {
         AuthJournalPage {
             JournalSectionHeading(title: "Performance settings")
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle(isOn: $gardenAnimationsEnabled) {
-                    Text("Animate plants and items")
-                        .font(.body.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("settings.gardenAnimations")
-
-                Text("Turn off to reduce rendering work in busy gardens.")
-                    .font(.subheadline)
-                    .foregroundStyle(JournalTheme.secondary)
+            Toggle(isOn: $gardenAnimationsEnabled) {
+                Text("Animate plants and items")
+                    .font(.body.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("settings.gardenAnimations")
             .padding(16)
             .background(JournalTheme.sage, in: RoundedRectangle(cornerRadius: 12))
+
+            Text("Adjust to reduce rendering work in busy gardens.")
+                .font(.subheadline)
+                .foregroundStyle(JournalTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
