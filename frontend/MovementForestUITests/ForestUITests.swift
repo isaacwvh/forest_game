@@ -789,11 +789,25 @@ final class ForestUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Catalog"].waitForExistence(timeout: 15)); app.buttons["Catalog"].tap()
         let plants = app.descendants(matching: .any)["catalog.collection.plants"]
         let variants = app.descendants(matching: .any)["catalog.collection.variants"]
+        let overall = app.descendants(matching: .any)["catalog.collection.overall"]
         XCTAssertTrue(plants.waitForExistence(timeout: 5))
         XCTAssertTrue(variants.exists)
         // This fixture has no confirmed discovery service; it must never imply zero acquisitions.
         XCTAssertEqual(plants.value as? String, "Unavailable")
         XCTAssertEqual(variants.value as? String, "Unavailable")
+        XCTAssertEqual(overall.value as? String, "Unavailable")
+        let oakStatus = app.buttons["catalog.variants.oak"]
+        XCTAssertTrue(oakStatus.waitForExistence(timeout: 5))
+        oakStatus.tap()
+        let closeVariants = app.buttons["catalog.variants.close"]
+        XCTAssertTrue(closeVariants.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["catalog.variant.blue"].exists)
+        let standardStatus = app.descendants(matching: .any)["catalog.variantStatus.standard"]
+        let blueStatus = app.descendants(matching: .any)["catalog.variantStatus.blue"]
+        XCTAssertEqual(standardStatus.value as? String, "Discovery unavailable")
+        XCTAssertEqual(blueStatus.value as? String, "Discovery unavailable")
+        XCTAssertLessThan(standardStatus.frame.minY, blueStatus.frame.minY)
+        closeVariants.tap()
         let oak = app.buttons["catalog.species.oak"]
         XCTAssertTrue(oak.waitForExistence(timeout: 5)); oak.tap()
         let blue = app.buttons["catalog.variant.blue"]

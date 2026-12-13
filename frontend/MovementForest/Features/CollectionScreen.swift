@@ -308,31 +308,43 @@ struct CollectionScreen: View {
                 .localizedCaseInsensitiveContains(search))
         })
     }
+
+    private var catalogRarityFilter: some View {
+        Menu {
+            Picker("Rarity", selection: $rarity) {
+                Text("All rarities").tag("All")
+                ForEach(Array(Set(catalogueSpecies.compactMap(\.rarity))).sorted {
+                    let left = CatalogPresentation.rarityOrder($0), right = CatalogPresentation.rarityOrder($1)
+                    return left == right ? $0 < $1 : left < right
+                }, id: \.self) {
+                    Text($0.capitalized).tag($0)
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "diamond")
+                Text(rarity == "All" ? "All rarities" : rarity.capitalized)
+                Image(systemName: "chevron.down").font(.caption)
+            }.padding(.horizontal, 14).frame(minHeight: 44)
+                .background(JournalTheme.sage, in: Capsule())
+        }.accessibilityLabel("Filter by rarity")
+    }
+
     private var catalogContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 CatalogCollectionTracker(catalogue: store.catalogue, discovery: store.discovery)
                 JournalSearchField(text: $search)
-                HStack {
-                    Spacer(minLength: 0)
-                    Menu {
-                        Picker("Rarity", selection: $rarity) {
-                            Text("All rarities").tag("All")
-                            ForEach(Array(Set(catalogueSpecies.compactMap(\.rarity))).sorted {
-                                let left = CatalogPresentation.rarityOrder($0), right = CatalogPresentation.rarityOrder($1)
-                                return left == right ? $0 < $1 : left < right
-                            }, id: \.self) {
-                                Text($0.capitalized).tag($0)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "diamond")
-                            Text(rarity == "All" ? "All rarities" : rarity.capitalized)
-                            Image(systemName: "chevron.down").font(.caption)
-                        }.padding(.horizontal, 14).frame(minHeight: 44)
-                            .background(JournalTheme.sage, in: Capsule())
-                    }.accessibilityLabel("Filter by rarity")
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        CatalogVariantLegend()
+                        Spacer(minLength: 8)
+                        catalogRarityFilter
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        catalogRarityFilter.frame(maxWidth: .infinity, alignment: .trailing)
+                        CatalogVariantLegend()
+                    }
                 }
                 CatalogDiscoveryNotice(discovery: store.discovery)
                 if store.busy && store.catalogue == nil { ProgressView("Loading catalog…") }
@@ -539,33 +551,34 @@ private struct CatalogSpeciesTile: View {
     var body: some View {
         JournalPlantFrame(rarity: species.rarity) {
             ZStack(alignment: .topTrailing) {
-                NavigationLink {
-                    CatalogSpeciesScreen(species: species, catalogue: catalogue, offers: offers, assets: assets, discovery: discovery)
-                } label: {
-                    VStack(spacing: 6) {
-                        Group {
-                            if let variant = portraitVariant ?? species.variants.first {
-                                CatalogPlantArtwork(plant: CatalogRow(species: species, variant: variant).plant(.sprout), catalog: assets,
-                                    revealed: discovery.revealed(species: species.speciesId, variant: variant.variantId, stage: .sprout))
-                            } else {
-                                Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(JournalTheme.secondary)
-                            }
-                        }.frame(height: 100).frame(maxWidth: .infinity).padding(8)
-                            .background(JournalTheme.sage.opacity(0.45))
-                        PlantNameText(species.displayName, rarity: species.rarity, announcesRarity: false)
-                            .font(.system(.headline, design: .serif))
-                            .lineLimit(1).minimumScaleFactor(0.65).frame(height: nameHeight)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 6)
-                        HStack(spacing: 4) {
-                            Text("\(species.variants.count) \(species.variants.count == 1 ? "variant" : "variants")")
-                            Image(systemName: "chevron.right").font(.caption2)
-                        }.font(.caption).foregroundStyle(JournalTheme.secondary)
-                            .padding(.bottom, 12).padding(.horizontal, 6)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityLabel("\(species.displayName), \(species.rarity?.capitalized ?? "Rarity unavailable"), \(species.variants.count) variants, \(portraitStatus)")
-                    .accessibilityIdentifier("catalog.species.\(species.speciesId)")
+                VStack(spacing: 0) {
+                    NavigationLink {
+                        CatalogSpeciesScreen(species: species, catalogue: catalogue, offers: offers, assets: assets, discovery: discovery)
+                    } label: {
+                        VStack(spacing: 6) {
+                            Group {
+                                if let variant = portraitVariant ?? species.variants.first {
+                                    CatalogPlantArtwork(plant: CatalogRow(species: species, variant: variant).plant(.sprout), catalog: assets,
+                                        revealed: discovery.revealed(species: species.speciesId, variant: variant.variantId, stage: .sprout))
+                                } else {
+                                    Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(JournalTheme.secondary)
+                                }
+                            }.frame(height: 100).frame(maxWidth: .infinity).padding(8)
+                                .background(JournalTheme.sage.opacity(0.45))
+                            PlantNameText(species.displayName, rarity: species.rarity, announcesRarity: false)
+                                .font(.system(.headline, design: .serif))
+                                .lineLimit(1).minimumScaleFactor(0.65).frame(height: nameHeight)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 6)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel("\(species.displayName), \(species.rarity?.capitalized ?? "Rarity unavailable"), \(portraitStatus)")
+                        .accessibilityHint("Open plant details")
+                        .accessibilityIdentifier("catalog.species.\(species.speciesId)")
+                    if !species.variants.isEmpty {
+                        CatalogVariantStrip(species: species, catalogVersion: catalogue?.catalogVersion, discovery: discovery)
+                    }
+                }
                 JournalRarity(rarity: species.rarity)
             }.clipShape(RoundedRectangle(cornerRadius: 16))
         }

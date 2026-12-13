@@ -303,6 +303,9 @@ final class JournalPresentationTests: XCTestCase {
         XCTAssertEqual(counts.totalPlants, 2)
         XCTAssertEqual(counts.collectedVariants, 2)
         XCTAssertEqual(counts.totalVariants, 3)
+        XCTAssertEqual(counts.collectedForms, 3)
+        XCTAssertEqual(counts.totalForms, 5)
+        XCTAssertEqual(counts.completionPercent, 60)
         // A coloured variant acquires its species without granting Standard or sibling variants.
         let variantOnly = APICatalogDiscovery(userId: discovery.userId, catalogVersion: catalogue.catalogVersion,
             discoveryVersion: 1, entries: [.init(speciesId: "oak", variantId: "blue", stages: [.sprout])])
@@ -311,6 +314,22 @@ final class JournalPresentationTests: XCTestCase {
         XCTAssertEqual(partial.totalPlants, 2)
         XCTAssertEqual(partial.collectedVariants, 1)
         XCTAssertEqual(partial.totalVariants, 3)
+        XCTAssertEqual(partial.collectedForms, 1)
+        XCTAssertEqual(partial.completionPercent, 20)
+
+        let allAlternates = APICatalogDiscovery(userId: discovery.userId, catalogVersion: catalogue.catalogVersion,
+            discoveryVersion: 2, entries: [.init(speciesId: "oak", variantId: "blue", stages: [.sprout]),
+                                          .init(speciesId: "oak", variantId: "vined", stages: [.sprout]),
+                                          .init(speciesId: "moonwillow", variantId: "silver", stages: [.sprout])])
+        let withoutStandard = try XCTUnwrap(CatalogCollectionCounts(catalogue: catalogue, discovery: allAlternates))
+        XCTAssertEqual(withoutStandard.collectedPlants, withoutStandard.totalPlants)
+        XCTAssertEqual(withoutStandard.collectedVariants, withoutStandard.totalVariants)
+        XCTAssertEqual(withoutStandard.completionPercent, 60)
+        let allForms = APICatalogDiscovery(userId: discovery.userId, catalogVersion: catalogue.catalogVersion,
+            discoveryVersion: 3, entries: allAlternates.entries + [
+                .init(speciesId: "oak", variantId: "standard", stages: [.sprout]),
+                .init(speciesId: "moonwillow", variantId: "standard", stages: [.sprout])])
+        XCTAssertEqual(CatalogCollectionCounts(catalogue: catalogue, discovery: allForms)?.completionPercent, 100)
     }
 
     func testCollectionDistinguishesConfirmedZeroFromMissingOrMismatchedData() throws {
@@ -321,6 +340,7 @@ final class JournalPresentationTests: XCTestCase {
         XCTAssertEqual(zero.collectedVariants, 0)
         XCTAssertEqual(zero.totalPlants, 2)
         XCTAssertEqual(zero.totalVariants, 3)
+        XCTAssertEqual(zero.completionPercent, 0)
         XCTAssertNil(CatalogCollectionCounts(catalogue: nil, discovery: empty))
         XCTAssertNil(CatalogCollectionCounts(catalogue: catalogue, discovery: nil))
         let old = APICatalogDiscovery(userId: empty.userId, catalogVersion: "old", discoveryVersion: 0, entries: [])
@@ -330,6 +350,12 @@ final class JournalPresentationTests: XCTestCase {
             species: [APISpecies(speciesId: "oak", displayName: "Oak", clearanceRadius: 1,
                 variants: [APIVariant(variantId: "standard", displayName: "Standard", assetCatalogVersion: "1", stages: [:])])])
         XCTAssertEqual(CatalogCollectionCounts(catalogue: standardOnly, discovery: empty)?.totalVariants, 0)
+        XCTAssertEqual(CatalogCollectionCounts(catalogue: standardOnly, discovery: empty)?.totalForms, 1)
+        let noSpecies = APICatalogue(catalogVersion: catalogue.catalogVersion, isFixture: true, coordinateUnit: "garden_unit",
+            gardenUnitMetres: 1, coordinateDecimalPlaces: 3, rotationDecimalPlaces: 2, species: [])
+        let noForms = try XCTUnwrap(CatalogCollectionCounts(catalogue: noSpecies, discovery: empty))
+        XCTAssertNil(noForms.completion)
+        XCTAssertNil(noForms.completionPercent)
     }
 
     func testSpeciesPortraitUsesOnlyAnAcquiredVariantAndPrefersStandard() {

@@ -74,6 +74,8 @@ struct CatalogCollectionCounts: Equatable {
     let totalPlants: Int
     let collectedVariants: Int
     let totalVariants: Int
+    let collectedForms: Int
+    let totalForms: Int
 
     init?(catalogue: APICatalogue?, discovery: APICatalogDiscovery?) {
         guard let catalogue = catalogue, let discovery = discovery,
@@ -86,6 +88,17 @@ struct CatalogCollectionCounts: Equatable {
         totalPlants = Set(catalogue.species.map(\.speciesId)).count
         collectedVariants = collected.filter { $0.variant != "standard" }.count
         totalVariants = available.filter { $0.variant != "standard" }.count
+        collectedForms = collected.count
+        totalForms = available.count
+    }
+
+    var completion: Double? {
+        guard totalForms > 0 else { return nil }
+        return Double(collectedForms) / Double(totalForms)
+    }
+
+    var completionPercent: Int? {
+        completion.map { collectedForms == totalForms ? 100 : min(99, Int(($0 * 100).rounded())) }
     }
 }
 
