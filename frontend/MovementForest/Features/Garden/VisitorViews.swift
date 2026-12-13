@@ -249,12 +249,15 @@ struct GardenSummaryHeader: View {
     var tokenReduceMotion = false
     var showsTokens = true
     var gems: String? = nil
+    var gemProgress: AccountProgressDisplay? = nil
     var openGems: () -> Void = {}
     var floatingActions = false
     let information: () -> Void
     let collect: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .subheadline) private var feedbackSpace: CGFloat = 16
+    @ScaledMetric(relativeTo: .caption2) private var floatingIconHeight: CGFloat = 20
 
     var body: some View {
         if floatingActions {
@@ -326,7 +329,7 @@ struct GardenSummaryHeader: View {
             }
         } else if let gems = gems {
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 4) { compactMetrics(gems) }
+                HStack(alignment: .top, spacing: 4) { compactMetrics(gems, overlaysGemSteps: true) }
                 VStack(spacing: 0) {
                     HStack(alignment: .top, spacing: 4) {
                         if showsTokens { metric("Tokens", key: "tokens", value: tokens) }
@@ -353,8 +356,9 @@ struct GardenSummaryHeader: View {
         metric("Stored visits", key: "offline_capacity", value: stored)
     }
 
-    private func metric(_ title: String, key: String, value: String?) -> some View {
-        VStack(spacing: 2) {
+    private func metric(_ title: String, key: String, value: String?, sizingCaption: String? = nil) -> some View {
+        ZStack {
+            if let sizingCaption { gemStepsLabel(sizingCaption).padding(.horizontal, 4).hidden() }
             if key == "tokens" {
                 TokenRewardCounter(balance: value ?? "Unavailable", reward: tokenReward, finished: tokenRewardFinished,
                                    reduceMotionOverride: tokenReduceMotion,
@@ -370,7 +374,7 @@ struct GardenSummaryHeader: View {
         }.padding(.horizontal, floatingActions ? 4 : 0)
             .padding(.top, !floatingActions && gems != nil && textSize <= .large ? 6 : 0)
             .fixedSize(horizontal: (floatingActions || gems != nil) && !textSize.isAccessibilitySize, vertical: false)
-            .frame(maxWidth: .infinity, minHeight: 44,
+            .frame(maxWidth: .infinity, minHeight: floatingActions && gemProgress != nil ? max(44, floatingIconHeight + 24) : 44,
                 alignment: textSize.isAccessibilitySize ? .leading : .center)
             .homeFloatingSurface(enabled: floatingActions)
             .gardenOverlayTarget()
@@ -379,16 +383,49 @@ struct GardenSummaryHeader: View {
             .accessibilityLabel(key == "offline_capacity" ? (storedAccessibility ?? "Stored visits, Unavailable") :
                 "\(key == "tokens" ? "Visitor tokens" : title), \(value ?? "Unavailable")")
     }
-    @ViewBuilder private func compactMetrics(_ gems: String) -> some View {
+    @ViewBuilder private func compactMetrics(_ gems: String, overlaysGemSteps: Bool = false) -> some View {
         metric("Tokens", key: "tokens", value: tokens)
-        gemMetric(gems)
+        gemMetric(gems, overlaysSteps: overlaysGemSteps)
         metric("Attraction", key: "attraction", value: attraction)
         metric("Stored visits", key: "offline_capacity", value: stored)
     }
-    private func gemMetric(_ value: String) -> some View {
-        Button(action: openGems) { metric("Gems", key: "gems", value: value) }
-            .buttonStyle(.plain).accessibilityLabel("Gems, \(value)")
-            .accessibilityHint("Opens gem progress in your profile").accessibilityIdentifier("home.gems")
+    private func gemMetric(_ value: String, overlaysSteps: Bool = false) -> some View {
+        let progress = floatingActions ? gemProgress : nil
+        return VStack(spacing: 0) {
+            Button(action: openGems) {
+                metric("Gems", key: "gems", value: value, sizingCaption: progress?.gemStepCount)
+                    .overlay(alignment: .bottom) {
+                        if let progress {
+                            gemProgressTrack(progress.gemFraction).padding(.horizontal, 8).padding(.bottom, 7)
+                        }
+                    }
+            }.buttonStyle(.plain).accessibilityLabel("Gems, \(value)")
+                .accessibilityValue(progress.map { "\($0.gemSteps), \($0.gemRemaining)" } ?? "")
+                .accessibilityHint("Opens gem progress in your profile").accessibilityIdentifier("home.gems")
+            if let progress, !overlaysSteps { gemStepsLabel(progress.gemStepCount) }
+        }.overlay(alignment: .bottom) {
+            // The single-row HUD leaves room below the gem without moving either side column.
+            if let progress, overlaysSteps {
+                gemStepsLabel(progress.gemStepCount)
+                    .alignmentGuide(.bottom) { $0[.top] - 2 }
+            }
+        }
+    }
+
+    private func gemStepsLabel(_ value: String) -> some View {
+        Text(value).font(.caption2.weight(.semibold)).monospacedDigit().fixedSize()
+            .foregroundStyle(JournalTheme.ink).shadow(color: JournalTheme.paper, radius: 1)
+            .accessibilityHidden(true).allowsHitTesting(false)
+    }
+
+    private func gemProgressTrack(_ fraction: Double) -> some View {
+        GeometryReader { geometry in
+            Capsule().fill(JournalTheme.action).frame(width: geometry.size.width * CGFloat(fraction))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(height: 3)
+            .background(JournalTheme.sage, in: Capsule())
+            .overlay { Capsule().strokeBorder(JournalTheme.ink.opacity(contrast == .increased ? 0.85 : 0.25), lineWidth: 0.5) }
+            .accessibilityHidden(true).allowsHitTesting(false)
     }
     private var infoButton: some View {
         GardenActionButton(title: "Garden info", symbol: "info.circle",
@@ -423,6 +460,7 @@ struct VisitorSummaryHeader: View {
     let attraction: String?
     var showsTokens = true
     var gems: String? = nil
+    var gemProgress: AccountProgressDisplay? = nil
     var fallbackTokens: String? = nil
     var openGems: () -> Void = {}
     var floatingActions = false
@@ -437,7 +475,8 @@ struct VisitorSummaryHeader: View {
             hasStoredRewards: (store.summary.flatMap { ExactAmount.integer($0.claimableVisits) } ?? 0) > 0,
             collecting: store.collecting,
             tokenReward: store.tokenRewards.first, tokenRewardFinished: { store.finishTokenFeedback($0) },
-            showsTokens: showsTokens, gems: gems, openGems: openGems, floatingActions: floatingActions, information: information,
+            showsTokens: showsTokens, gems: gems, gemProgress: gemProgress, openGems: openGems,
+            floatingActions: floatingActions, information: information,
             collect: { Task { await store.claim() } })
     }
 }

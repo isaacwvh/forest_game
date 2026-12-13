@@ -168,15 +168,18 @@ struct HomeAccountHeader: View {
     let openProfile: (ProfileSection) -> Void
     @Environment(\.dynamicTypeSize) private var textSize
     var body: some View {
+        let gemProgress = store.snapshot.map { AccountProgressDisplay(progression: $0.progression) }
         VStack(alignment: .leading, spacing: 0) {
             if let visitors = visitors {
                 VisitorSummaryHeader(store: visitors, attraction: attraction,
                     gems: AccountDisplay.gemBalance(store.snapshot?.wallet),
+                    gemProgress: gemProgress,
                     fallbackTokens: store.snapshot.map { AccountDisplay.amount($0.wallet.tokenBalance) },
                     openGems: { openProfile(.currency) }, floatingActions: true, information: information)
             } else {
                 GardenSummaryHeader(tokens: store.snapshot.map { AccountDisplay.amount($0.wallet.tokenBalance) },
                     attraction: attraction, gems: AccountDisplay.gemBalance(store.snapshot?.wallet),
+                    gemProgress: gemProgress,
                     openGems: { openProfile(.currency) }, floatingActions: true, information: information, collect: {})
             }
             if showsStatus && (store.failed || store.showsSavedProgress) {

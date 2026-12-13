@@ -349,9 +349,10 @@ final class ForestUITests: XCTestCase {
         let garden = app.descendants(matching: .any).matching(identifier: "garden.scene").firstMatch
         let originalFrame = garden.frame
         XCTAssertTrue(app.buttons["account.profile"].exists)
-        XCTAssertTrue(app.buttons["home.gems"].exists)
-        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "home.gemProgress").firstMatch.exists,
-                       "Detailed gem progress stays in Profile so Home remains compact")
+        let gems = app.buttons["home.gems"]
+        XCTAssertTrue(gems.exists)
+        let homeGemProgress = gems.value as? String
+        XCTAssertTrue(homeGemProgress?.hasSuffix("steps to your next gem") == true)
         level.tap()
         XCTAssertTrue(app.navigationBars["Profile"].waitForExistence(timeout: 5))
         let progress = app.descendants(matching: .any).matching(identifier: "profile.levelProgress").firstMatch
@@ -362,8 +363,10 @@ final class ForestUITests: XCTestCase {
         app.buttons["accountSheet.done"].tap()
         XCTAssertTrue(level.waitForExistence(timeout: 5))
         XCTAssertEqual(garden.frame, originalFrame)
-        app.buttons["home.gems"].tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "profile.gemProgress").firstMatch.waitForExistence(timeout: 5))
+        gems.tap()
+        let profileGemProgress = app.descendants(matching: .any).matching(identifier: "profile.gemProgress").firstMatch
+        XCTAssertTrue(profileGemProgress.waitForExistence(timeout: 5))
+        XCTAssertEqual(profileGemProgress.value as? String, homeGemProgress)
         app.buttons["accountSheet.done"].tap()
         app.buttons["navigation.Activity"].tap()
         app.buttons["account.profile"].tap()

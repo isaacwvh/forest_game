@@ -30,7 +30,8 @@ struct AccountProgressDisplay {
     var level: String { "Level \(AccountDisplay.amount(progression.level))" }
     var nextLevel: String { "Level \(AccountDisplay.amount(progression.level + 1))" }
     var xp: String { "\(AccountDisplay.amount(progression.xpIntoLevel)) / \(AccountDisplay.amount(progression.xpForNextLevel)) XP" }
-    var gemSteps: String { "\(AccountDisplay.amount(progression.stepsIntoNextGem)) / \(AccountDisplay.amount(progression.stepsPerGem)) steps" }
+    var gemStepCount: String { "\(AccountDisplay.amount(progression.stepsIntoNextGem)) / \(AccountDisplay.amount(progression.stepsPerGem))" }
+    var gemSteps: String { "\(gemStepCount) steps" }
     var gemRemaining: String { "\(AccountDisplay.amount(progression.stepsToNextGem)) steps to your next gem" }
     var xpFraction: Double {
         Self.fraction(APIAccountSummary.amount(progression.xpIntoLevel), APIAccountSummary.amount(progression.xpForNextLevel))

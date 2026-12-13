@@ -44,10 +44,11 @@ struct PackOpeningScreen: View {
     private var packName: String { store.definitions[pack.definitionID]?.displayName ?? pack.packId.capitalized + " pack" }
     private var showsLight: Bool { [.tearing, .opened, .revealing, .result].contains(step) }
     private var showsPlant: Bool { step == .revealing || step == .result }
+    private var backdrop: some View { Color.black.opacity(0.92).background(JournalTheme.paper) }
 
     var body: some View {
         ZStack {
-            JournalPageBackground().ignoresSafeArea()
+            backdrop.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 20) {
                     Text(packName).font(.system(.title2, design: .serif).weight(.semibold))
@@ -92,32 +93,31 @@ struct PackOpeningScreen: View {
                         }
                     }
                     .frame(maxWidth: .infinity).frame(height: 320)
-                    .background(JournalTheme.ink, in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(JournalVines(size: 36).padding(4))
                     .contentShape(Rectangle())
                     .onTapGesture { advance() }
                     .accessibilityHidden(true)
                     if receipt == nil, submitted, !store.busy {
                         Text(store.message ?? "Awaiting confirmation.").font(.callout)
                         if store.state.pending == nil {
-                            Text("Return to Packs to try again.").font(.callout).foregroundStyle(JournalTheme.secondary)
+                            Text("Return to Packs to try again.").font(.callout)
+                                .foregroundStyle(JournalTheme.paper.opacity(0.8))
                         }
                     }
                     if step == .opened, let receipt = receipt { Text(PackRevealStep.rarityName(receipt.rarity)).font(.headline) }
                     if step == .result, let result = receipt, let plant = result.plant {
                         PlantNameText("\(plant.speciesId.capitalized) · \(plant.variantId.capitalized)",
-                                      rarity: result.rarity, announcesRarity: false)
+                                      rarity: result.rarity, onDarkBackground: true, announcesRarity: false)
                             .font(.system(.title2, design: .serif).weight(.semibold)).multilineTextAlignment(.center)
                         Text(PackRevealStep.rarityName(result.rarity)).font(.headline)
                     }
                 }.padding(24)
+            }.safeAreaInset(edge: .bottom, spacing: 0) {
+                openingActions.padding(.horizontal, 24).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity).background { backdrop }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            openingActions.padding(.horizontal, 24).padding(.vertical, 12)
-                .frame(maxWidth: .infinity).background(JournalTheme.paper)
-        }
-        .foregroundStyle(JournalTheme.ink).tint(JournalTheme.action)
+        .foregroundStyle(JournalTheme.paper).tint(JournalTheme.paper)
+        .preferredColorScheme(.dark)
         .task {
             guard !submissionStarted, !interrupted else { return }
             submissionStarted = true
@@ -153,7 +153,9 @@ struct PackOpeningScreen: View {
                         Task { await store.refresh(scope: .packs); acceptResult(recovered: true) }
                     }.buttonStyle(.journalSecondary).frame(minHeight: 44)
                 }
-                Button("Return to Packs") { interrupt() }.buttonStyle(.journalQuiet).frame(minHeight: 44)
+                Button { interrupt() } label: {
+                    Text("Return to Packs").foregroundStyle(JournalTheme.paper)
+                }.buttonStyle(.journalQuiet).frame(minHeight: 44)
             } else if step == .sealed || step == .opened {
                 Button { advance() } label: {
                     Text(step == .sealed ? "Tap to open" : "Tap to reveal").frame(maxWidth: .infinity, minHeight: 44)
