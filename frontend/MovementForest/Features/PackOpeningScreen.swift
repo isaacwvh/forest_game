@@ -44,7 +44,7 @@ struct PackOpeningScreen: View {
     private var packName: String { store.definitions[pack.definitionID]?.displayName ?? pack.packId.capitalized + " pack" }
     private var showsLight: Bool { [.tearing, .opened, .revealing, .result].contains(step) }
     private var showsPlant: Bool { step == .revealing || step == .result }
-    private var backdrop: some View { Color.black.opacity(0.92).background(JournalTheme.paper) }
+    private let backdrop = Color(red: 20.0 / 255, green: 19.0 / 255, blue: 17.0 / 255)
 
     var body: some View {
         ZStack {
@@ -113,7 +113,7 @@ struct PackOpeningScreen: View {
                 }.padding(24)
             }.safeAreaInset(edge: .bottom, spacing: 0) {
                 openingActions.padding(.horizontal, 24).padding(.vertical, 12)
-                    .frame(maxWidth: .infinity).background { backdrop }
+                    .frame(maxWidth: .infinity).background(backdrop, ignoresSafeAreaEdges: .bottom)
             }
         }
         .foregroundStyle(JournalTheme.paper).tint(JournalTheme.paper)

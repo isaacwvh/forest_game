@@ -403,11 +403,14 @@ struct GardenSummaryHeader: View {
                 .accessibilityValue(progress.map { "\($0.gemSteps), \($0.gemRemaining)" } ?? "")
                 .accessibilityHint("Opens gem progress in your profile").accessibilityIdentifier("home.gems")
             if let progress, !overlaysSteps { gemStepsLabel(progress.gemStepCount) }
-        }.overlay(alignment: .bottom) {
-            // The single-row HUD leaves room below the gem without moving either side column.
+        }.overlay {
+            // Position the count below the tile without adding to the measured row height.
             if let progress, overlaysSteps {
-                gemStepsLabel(progress.gemStepCount)
-                    .alignmentGuide(.bottom) { $0[.top] - 2 }
+                GeometryReader { tile in
+                    gemStepsLabel(progress.gemStepCount)
+                        .frame(width: tile.size.width)
+                        .offset(y: tile.size.height)
+                }.allowsHitTesting(false)
             }
         }
     }
