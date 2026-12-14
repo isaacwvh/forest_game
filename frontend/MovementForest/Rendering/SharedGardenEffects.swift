@@ -10,10 +10,10 @@ final class SharedGardenEffects {
     private var concurrencyLimit = SharedGardenEffects.maximumConcurrent
     private var particleLimit = 12
 
-    func setConservingEffects(_ value: Bool) {
-        concurrencyLimit = value ? 3 : Self.maximumConcurrent
-        particleLimit = value ? 6 : 12
-        if value {
+    func setBudget(reduced: Bool, trimRunningParticles: Bool) {
+        concurrencyLimit = reduced ? 3 : Self.maximumConcurrent
+        particleLimit = reduced ? 6 : 12
+        if trimRunningParticles {
             for effect in running where effect.particles.count > particleLimit {
                 effect.particles.dropFirst(particleLimit).forEach { $0.removeFromParent() }
                 effect.particles = Array(effect.particles.prefix(particleLimit))

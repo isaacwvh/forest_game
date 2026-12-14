@@ -1052,35 +1052,39 @@ final class ForestUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["plantDetails.stage"].waitForExistence(timeout: 5))
     }
 
-    func testPerformanceTabKeepsAnimationSettingAcrossRelaunch() {
+    func testPerformanceTabKeepsRenderingSettingsAcrossRelaunch() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--fixture-health", "--fixture-garden"]
         let settings = app.buttons["Settings"]
-        let toggle = app.switches["settings.gardenAnimations"]
+        let toggles = ["settings.gardenAnimations", "settings.gardenShadows", "settings.lowerGardenResolution",
+                       "settings.reducedGardenEffects"].map { app.switches[$0] }
         func openSettings() {
             XCTAssertTrue(settings.waitForExistence(timeout: 15))
             settings.tap()
             let performance = app.buttons["settings.performance"]
             XCTAssertTrue(performance.waitForExistence(timeout: 5))
-            XCTAssertFalse(toggle.exists)
+            for toggle in toggles { XCTAssertFalse(toggle.exists) }
             performance.tap()
-            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            for toggle in toggles { XCTAssertTrue(toggle.waitForExistence(timeout: 5)) }
         }
 
         app.launch()
         openSettings()
-        let initialValue = toggle.value as? String
-        XCTAssertTrue(initialValue == "1" || initialValue == "0")
-        let changedValue = initialValue == "1" ? "0" : "1"
-        toggle.tap()
-        XCTAssertEqual(toggle.value as? String, changedValue)
+        let initialValues = try toggles.map { try XCTUnwrap($0.value as? String) }
+        let changedValues = initialValues.map { $0 == "1" ? "0" : "1" }
+        for (toggle, changed) in zip(toggles, changedValues) {
+            toggle.tap()
+            XCTAssertEqual(toggle.value as? String, changed)
+        }
 
         app.terminate()
         app.launch()
         openSettings()
-        XCTAssertEqual(toggle.value as? String, changedValue)
-        toggle.tap()
-        XCTAssertEqual(toggle.value as? String, initialValue)
+        for (toggle, changed) in zip(toggles, changedValues) { XCTAssertEqual(toggle.value as? String, changed) }
+        for (toggle, initial) in zip(toggles, initialValues) {
+            toggle.tap()
+            XCTAssertEqual(toggle.value as? String, initial)
+        }
     }
 
     func testGameHelpOpensChapterAndReturnsToContents() {

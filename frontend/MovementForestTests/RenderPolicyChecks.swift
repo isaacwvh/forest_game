@@ -9,12 +9,16 @@ enum RenderPolicyChecks {
             if !condition { throw NSError(domain: "RenderPolicyChecks", code: count,
                 userInfo: [NSLocalizedDescriptionKey: message]) }
         }
-        for native in [1.0, 2.0, 3.0] {
-            let scale = GardenRenderPolicy.renderScale(nativeScale: native)
-            try check(abs(scale - native * 0.85) < 0.00001, "Scale relative to native display")
-            try check(abs(GardenRenderPolicy.renderScale(nativeScale: native) - scale) < 0.00001, "Repeated application does not compound")
+        for (lowerResolution, multiplier) in [(false, 0.85), (true, 0.70)] {
+            for native in [1.0, 2.0, 3.0] {
+                let scale = GardenRenderPolicy.renderScale(nativeScale: native, lowerResolution: lowerResolution)
+                try check(abs(scale - native * multiplier) < 0.00001, "Scale relative to native display")
+                let reapplied = GardenRenderPolicy.renderScale(nativeScale: native, lowerResolution: lowerResolution)
+                try check(abs(reapplied - scale) < 0.00001, "Repeated application does not compound")
+            }
         }
-        try check(abs(pow(GardenRenderPolicy.scaleMultiplier, 2) - 0.7225) < 0.00001, "3D pixel ratio")
+        let standard = GardenRenderPolicy.renderScale(nativeScale: 1, lowerResolution: false)
+        try check(abs(pow(standard, 2) - 0.7225) < 0.00001, "Default 3D pixel ratio")
         var policy = GardenRenderPolicy()
         policy.update(thermal: .nominal, lowPower: false, now: 0)
         try check(!policy.conservesEffects && policy.recoveryDelay(now: 0) == nil, "Normal appearance")
@@ -35,9 +39,19 @@ enum RenderPolicyChecks {
         try check(!policy.conservesEffects && policy.recoveryDelay(now: 80) == nil, "Recover after 30 seconds")
         policy.update(thermal: .nominal, lowPower: true, now: 81)
         try check(policy.conservesEffects, "Respect Low Power Mode")
+        let defaults = GardenRenderPolicy.Preferences()
+        let reduced = GardenRenderPolicy.Preferences(shadowsEnabled: false, reducedGrowthEffects: true)
+        try check(!defaults.showsShadows(conservesEffects: policy.conservesEffects), "Power mode disables default shadows")
+        try check(defaults.usesReducedGrowthEffects(conservesEffects: policy.conservesEffects), "Power mode lowers default effect budget")
+        try check(!reduced.showsShadows(conservesEffects: policy.conservesEffects), "Manual shadows off during power mode")
+        try check(reduced.usesReducedGrowthEffects(conservesEffects: policy.conservesEffects), "Manual effects reduced during power mode")
         policy.update(thermal: .nominal, lowPower: false, now: 90)
         policy.update(thermal: .nominal, lowPower: false, now: 120)
         try check(!policy.conservesEffects, "Recover from Low Power Mode")
+        try check(defaults.showsShadows(conservesEffects: policy.conservesEffects), "Default shadows recover")
+        try check(!defaults.usesReducedGrowthEffects(conservesEffects: policy.conservesEffects), "Default effect budget recovers")
+        try check(!reduced.showsShadows(conservesEffects: policy.conservesEffects), "Manual shadows stay off after recovery")
+        try check(reduced.usesReducedGrowthEffects(conservesEffects: policy.conservesEffects), "Manual effects stay reduced after recovery")
         try check(GardenRenderPolicy.playsGardenAnimations(enabled: true, motionEnabled: true, active: true,
                                                            conservesEffects: false), "Play garden animations by default")
         try check(!GardenRenderPolicy.playsGardenAnimations(enabled: false, motionEnabled: true, active: true,

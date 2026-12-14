@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import UIKit
 import Combine
 @testable import MovementForest
@@ -6,7 +7,7 @@ import Combine
 @MainActor
 final class RenderingPerformanceTests: XCTestCase {
     func testSharedRenderingPolicy() throws {
-        XCTAssertEqual(try RenderPolicyChecks.run(), 22)
+        XCTAssertEqual(try RenderPolicyChecks.run(), 36)
     }
 
     func testNativeScaleRemainsStableAcrossMountsAndPickingUsesPoints() {
@@ -40,6 +41,62 @@ final class RenderingPerformanceTests: XCTestCase {
     }
 
     #if DEBUG
+    func testMountedGardenAppliesDisplaySettingsAndRespectsPowerRecovery() async throws {
+        var uptime: TimeInterval = 0
+        let performance = GardenPerformanceMonitor(uptime: { uptime })
+        performance.update(thermal: .nominal, lowPower: false)
+        uptime += GardenRenderPolicy.recoverySeconds
+        performance.update(thermal: .nominal, lowPower: false)
+        let renderer = RealityGardenRenderer(visitorModels: VisitorModelLibrary.shared, performance: performance)
+        let suite = "rendering-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let content = GardenSceneView(renderer: renderer, garden: DevelopmentScene.single.garden(),
+                                      catalog: try BundleAssetCatalog(), active: false)
+            .defaultAppStorage(defaults)
+        window.rootViewController = UIHostingController(rootView: content)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            renderer.stop()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        func waitForAppearance(scale: CGFloat, shadows: Bool) async throws {
+            for _ in 0..<100 {
+                if renderer.view.window === window && !renderer.view.bounds.isEmpty &&
+                    abs(renderer.view.contentScaleFactor - scale) < 0.0001 && renderer.gardenShadowsActive == shadows { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertTrue(renderer.view.window === window)
+            XCTAssertFalse(renderer.view.bounds.isEmpty)
+            XCTAssertEqual(renderer.view.contentScaleFactor, scale, accuracy: 0.0001)
+            XCTAssertEqual(renderer.gardenShadowsActive, shadows)
+        }
+
+        let standard = window.screen.scale * 0.85
+        let lower = window.screen.scale * 0.70
+        try await waitForAppearance(scale: standard, shadows: true)
+        let bounds = renderer.view.bounds
+        defaults.set(true, forKey: GardenRenderPolicy.lowerGardenResolutionKey)
+        defaults.set(false, forKey: GardenRenderPolicy.gardenShadowsEnabledKey)
+        try await waitForAppearance(scale: lower, shadows: false)
+        XCTAssertEqual(renderer.view.bounds, bounds)
+
+        performance.update(thermal: .nominal, lowPower: true)
+        performance.update(thermal: .nominal, lowPower: false)
+        uptime += GardenRenderPolicy.recoverySeconds
+        performance.update(thermal: .nominal, lowPower: false)
+        XCTAssertFalse(renderer.conservesEffects)
+        try await waitForAppearance(scale: lower, shadows: false)
+
+        defaults.set(false, forKey: GardenRenderPolicy.lowerGardenResolutionKey)
+        defaults.set(true, forKey: GardenRenderPolicy.gardenShadowsEnabledKey)
+        try await waitForAppearance(scale: standard, shadows: true)
+    }
+
     func testRootObservesNavigationButNotSelectionAndPreviewUpdates() async throws {
         let connection = GardenConnection()
         await connection.installPresentationFixture(assets: try BundleAssetCatalog())

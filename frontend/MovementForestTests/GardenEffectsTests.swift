@@ -8,7 +8,7 @@ import UIKit
 final class GardenEffectsTests: XCTestCase {
     func testConstrainedEffectsRetainAndCompleteEveryStageReplacement() {
         let effects = SharedGardenEffects(), root = Entity()
-        effects.setConservingEffects(true)
+        effects.setBudget(reduced: true, trimRunningParticles: true)
         var swaps = 0
         for _ in 0..<9 {
             let source = ModelEntity(mesh: .generateBox(size: 1), materials: [UnlitMaterial(color: .green)])
@@ -23,6 +23,38 @@ final class GardenEffectsTests: XCTestCase {
         XCTAssertEqual(swaps, 9)
         XCTAssertEqual(effects.activeCount, 0); XCTAssertEqual(effects.queuedCount, 0)
         XCTAssertEqual(root.children.count, 9)
+    }
+
+    func testManualBudgetChangeKeepsRunningRevealsAndAppliesToQueuedReveals() {
+        let effects = SharedGardenEffects(), root = Entity()
+        var swaps = 0
+        func enqueueReveal() {
+            let source = ModelEntity(mesh: .generateBox(size: 1), materials: [UnlitMaterial(color: .green)])
+            root.addChild(source)
+            effects.enqueue(.init(plantID: UUID(), water: true, before: .sprout, after: .adult),
+                source: source, parent: root, reducedMotion: false, replace: { swaps += 1; return source })
+        }
+
+        func particleCounts() -> [Int] {
+            root.children.filter { $0.name.hasPrefix("growth-effect-") }.map { $0.children.count }.sorted()
+        }
+
+        for _ in 0..<2 { enqueueReveal() }
+        effects.setBudget(reduced: true, trimRunningParticles: false)
+        for _ in 0..<5 { enqueueReveal() }
+        XCTAssertEqual(particleCounts(), [6, 12, 12])
+        XCTAssertEqual(effects.queuedCount, 4)
+
+        effects.tick(1.5)
+        XCTAssertEqual(swaps, 3)
+        XCTAssertEqual(particleCounts(), [6, 6, 6])
+        effects.setBudget(reduced: false, trimRunningParticles: false)
+        XCTAssertEqual(particleCounts(), [6, 6, 6, 12])
+
+        effects.tick(1.5)
+        XCTAssertEqual(swaps, 7)
+        XCTAssertEqual(effects.activeCount, 0)
+        XCTAssertEqual(effects.queuedCount, 0)
     }
 
     private let gardenID = UUID()

@@ -25,10 +25,19 @@ final class GardenFrameMetrics: ObservableObject {
 /// Ordinary gameplay does not need to project moving accessibility frames at 60 Hz.
 @MainActor
 private final class GardenARView: ARView {
+    var lowerResolution = false {
+        didSet {
+            if oldValue != lowerResolution { applyRenderingScale() }
+        }
+    }
+
     func applyRenderingScale() {
         let nativeScale = window?.screen.scale ?? traitCollection.displayScale
         guard nativeScale > 0 else { return }
-        contentScaleFactor = CGFloat(GardenRenderPolicy.renderScale(nativeScale: Double(nativeScale)))
+        let scale = CGFloat(GardenRenderPolicy.renderScale(nativeScale: Double(nativeScale), lowerResolution: lowerResolution))
+        guard scale != contentScaleFactor else { return }
+        contentScaleFactor = scale
+        setNeedsLayout()
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -141,6 +150,7 @@ final class RealityGardenRenderer: NSObject, ObservableObject, GardenRenderer, U
     private let performance: GardenPerformanceMonitor
     private var performanceUpdates: AnyCancellable?
     private(set) var conservesEffects = false
+    private var renderingPreferences = GardenRenderPolicy.Preferences()
     private let environment = GardenEnvironment()
     private let loader = PlantModelLoader()
     private let visitorModels: VisitorModelLibrary
@@ -241,7 +251,7 @@ final class RealityGardenRenderer: NSObject, ObservableObject, GardenRenderer, U
         environment.attachBackdrop(to: camera)
         sun.light.color = UIColor(red: 1, green: 0.95, blue: 0.85, alpha: 1)
         sun.light.intensity = 1700
-        sun.shadow = DirectionalLightComponent.Shadow(maximumDistance: 50, depthBias: 2)
+        applyShadows()
         sun.look(at: [5, 0, 5], from: [-5, 14, 10], relativeTo: nil)
         rig.addChild(sun)
         let fill = DirectionalLight()
@@ -544,7 +554,19 @@ final class RealityGardenRenderer: NSObject, ObservableObject, GardenRenderer, U
         applyGardenAnimationPlayback()
     }
 
+    func setRenderingPreferences(_ preferences: GardenRenderPolicy.Preferences) {
+        guard !disposed, renderingPreferences != preferences else { return }
+        let previous = renderingPreferences
+        renderingPreferences = preferences
+        (view as? GardenARView)?.lowerResolution = preferences.lowerResolution
+        guard !conservesEffects else { return }
+        if previous.shadowsEnabled != preferences.shadowsEnabled { applyShadows() }
+        if previous.reducedGrowthEffects != preferences.reducedGrowthEffects { applyGrowthEffectBudget() }
+    }
+
     #if DEBUG
+    var gardenShadowsActive: Bool { sun.shadow != nil }
+
     func gardenAnimationPauseStates(for id: UUID) -> [Bool] {
         plantPlaybacks[id, default: []].map { $0.isPaused }
     }
@@ -566,11 +588,19 @@ final class RealityGardenRenderer: NSObject, ObservableObject, GardenRenderer, U
     private func setConservingEffects(_ value: Bool) {
         guard !disposed, conservesEffects != value else { return }
         conservesEffects = value
-        // Keep the lights and authored materials; omit the optional shadow pass
-        // during serious thermal pressure or the user's Low Power Mode.
-        sun.shadow = value ? nil : DirectionalLightComponent.Shadow(maximumDistance: 50, depthBias: 2)
-        sharedEffects.setConservingEffects(value)
+        applyShadows()
+        applyGrowthEffectBudget()
         applyMotion()
+    }
+
+    private func applyShadows() {
+        sun.shadow = renderingPreferences.showsShadows(conservesEffects: conservesEffects)
+            ? DirectionalLightComponent.Shadow(maximumDistance: 50, depthBias: 2) : nil
+    }
+
+    private func applyGrowthEffectBudget() {
+        sharedEffects.setBudget(reduced: renderingPreferences.usesReducedGrowthEffects(conservesEffects: conservesEffects),
+                                trimRunningParticles: conservesEffects)
     }
     func setActive(_ active: Bool) {
         guard !disposed else { return }
@@ -1210,6 +1240,9 @@ struct GardenSceneView: UIViewRepresentable {
     var growthEffects: GardenEffectsCoordinator? = nil
     var onSelect: ((UUID?) -> Void)? = nil
     var onGroundDrag: ((SIMD2<Double>?, GardenDragPhase) -> Void)? = nil
+    @AppStorage(GardenRenderPolicy.gardenShadowsEnabledKey) var gardenShadowsEnabled = true
+    @AppStorage(GardenRenderPolicy.lowerGardenResolutionKey) var lowerGardenResolution = false
+    @AppStorage(GardenRenderPolicy.reducedGardenEffectsKey) var reducedGardenEffects = false
 
     final class Coordinator {
         weak var renderer: RealityGardenRenderer?
@@ -1222,6 +1255,9 @@ struct GardenSceneView: UIViewRepresentable {
     }
     func updateUIView(_ uiView: ARView, context: Context) {
         renderer.setGardenAnimationsEnabled(gardenAnimationsEnabled)
+        renderer.setRenderingPreferences(.init(shadowsEnabled: gardenShadowsEnabled,
+                                               lowerResolution: lowerGardenResolution,
+                                               reducedGrowthEffects: reducedGardenEffects))
         renderer.setGrowthEffects(growthEffects)
         renderer.display(garden, catalog: catalog)
         renderer.setMotionEnabled(motionEnabled)

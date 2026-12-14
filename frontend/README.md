@@ -1,8 +1,9 @@
 ## Client rendering follow-up — 26 November 2026
 
-The garden uses fixed 0.85 display-relative resolution, conservative thermal/power
-effects, narrower root observation and render/image caches. Artwork, frame rate,
-collisions, request/reward contracts and backend deployment remain unchanged.
+The garden defaults to 0.85 display-relative resolution. Settings → Performance
+offers 0.70 resolution, a shadow switch and reduced growth and watering effects.
+The client uses thermal and Low Power Mode safeguards, narrower root observation,
+and render and image caches.
 See [behavior, executed checks and required native acceptance](RENDERING_085_ACCEPTANCE.md).
 
 ## Cloud Run testing — 25 November 2026

@@ -105,7 +105,7 @@ tests = production + header + "\n@MainActor\nfinal class PortableVisitorTests: X
 tests += """
 final class PortableRenderPolicyTests: XCTestCase {
     func testRenderingPolicy() throws {
-        XCTAssertEqual(try RenderPolicyChecks.run(), 22)
+        XCTAssertEqual(try RenderPolicyChecks.run(), 36)
     }
 }
 """
@@ -116,4 +116,4 @@ let package = Package(name: "ForestPerformanceChecks", targets: [
     .testTarget(name: "PerformanceTests", path: "Tests/PerformanceTests")
 ])
 ''', encoding="utf-8")
-print(f"Prepared {len(methods)} actual visitor scenarios and 22 shared render-policy assertions in {OUT} (no Apple SDK coverage).")
+print(f"Prepared {len(methods)} actual visitor scenarios and shared render-policy checks in {OUT} (no Apple SDK coverage).")

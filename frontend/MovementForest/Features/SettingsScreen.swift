@@ -113,24 +113,32 @@ private enum SettingsTab: String, CaseIterable {
 
 private struct PerformanceSettingsPage: View {
     @AppStorage(GardenRenderPolicy.gardenAnimationsEnabledKey) private var gardenAnimationsEnabled = true
+    @AppStorage(GardenRenderPolicy.gardenShadowsEnabledKey) private var gardenShadowsEnabled = true
+    @AppStorage(GardenRenderPolicy.lowerGardenResolutionKey) private var lowerGardenResolution = false
+    @AppStorage(GardenRenderPolicy.reducedGardenEffectsKey) private var reducedGardenEffects = false
 
     var body: some View {
         AuthJournalPage {
-            JournalSectionHeading(title: "Performance settings")
-            Toggle(isOn: $gardenAnimationsEnabled) {
-                Text("Animate plants and items")
-                    .font(.body.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 0) {
+                setting("Animate plants and items", isOn: $gardenAnimationsEnabled, id: "settings.gardenAnimations")
+                Divider()
+                setting("Garden shadows", isOn: $gardenShadowsEnabled, id: "settings.gardenShadows")
+                Divider()
+                setting("Lower 3D resolution", isOn: $lowerGardenResolution, id: "settings.lowerGardenResolution")
+                Divider()
+                setting("Reduce growth and watering effects", isOn: $reducedGardenEffects, id: "settings.reducedGardenEffects")
             }
-            .frame(minHeight: 44)
-            .accessibilityIdentifier("settings.gardenAnimations")
-            .padding(16)
+            .padding(.horizontal, 16)
             .background(JournalTheme.sage, in: RoundedRectangle(cornerRadius: 12))
-
-            Text("Adjust to reduce rendering work in busy gardens.")
-                .font(.subheadline)
-                .foregroundStyle(JournalTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func setting(_ title: LocalizedStringKey, isOn: Binding<Bool>, id: String) -> some View {
+        Toggle(isOn: isOn) {
+            Text(title).font(.body.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
+        .accessibilityIdentifier(id)
     }
 }
