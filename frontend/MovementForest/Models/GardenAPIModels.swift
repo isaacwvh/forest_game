@@ -145,6 +145,8 @@ enum ExactAmount {
 }
 
 struct APIInventory: Codable {
+    static let pageSize = 100
+
     let plants: [APIOwnedPlant]
     let nextCursor: UUID?
     var capacity: APIInventoryCapacity? = nil

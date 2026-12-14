@@ -557,9 +557,12 @@ struct ConnectedGardenScreen: View {
                 }
                 if store.showingCached { Label("Saved plants. Connect to refresh", systemImage: "wifi.slash").font(.callout) }
                 if let message = store.gardenMessage { Text(message).font(.callout) }
-                if store.storedPlants.isEmpty { Text("No stored plants.") }
+                let plants = PlantInventoryPresentation.sortedPlants(store.storedPlants, catalogue: store.catalogue)
+                if plants.isEmpty {
+                    Text(store.nextCursor == nil ? "No stored plants." : "More stored plants are available.")
+                }
                 JournalGrid {
-                    ForEach(store.storedPlants) { plant in
+                    ForEach(plants) { plant in
                         OwnedPlantTile(plant: plant, store: store, catalog: catalog,
                             identifier: "storage.copy." + plant.id.uuidString) {
                             storageInspection = PlantInspection(id: plant.id)
@@ -568,6 +571,8 @@ struct ConnectedGardenScreen: View {
                 }
                 InventoryPagination(store: store)
             }.padding(16)
+              }.task(id: store.inventoryPrefetchCursor) {
+                  if store.inventoryPrefetchCursor != nil { await store.loadMore() }
               }
             }
         }.background(JournalPageBackground().ignoresSafeArea())

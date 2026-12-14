@@ -68,6 +68,53 @@ enum CatalogPresentation {
     }
 }
 
+enum PlantInventoryPresentation {
+    static func sortedPlants(_ plants: [APIOwnedPlant], catalogue: APICatalogue?) -> [APIOwnedPlant] {
+        let speciesOrder = Dictionary(
+            CatalogPresentation.sortedSpecies(catalogue?.species ?? []).enumerated().map { ($0.element.speciesId, $0.offset) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let copies = plants.map { (plant: $0, progress: maturityProgress($0)) }
+        return copies.sorted {
+            let left = $0.plant, right = $1.plant
+            if left.speciesId != right.speciesId {
+                let leftOrder = speciesOrder[left.speciesId] ?? Int.max
+                let rightOrder = speciesOrder[right.speciesId] ?? Int.max
+                return leftOrder == rightOrder ? left.speciesId < right.speciesId : leftOrder < rightOrder
+            }
+            if left.variantId != right.variantId {
+                if left.variantId == "standard" { return true }
+                if right.variantId == "standard" { return false }
+                return left.variantId < right.variantId
+            }
+            let leftAdult = left.growthStage == .adult, rightAdult = right.growthStage == .adult
+            if leftAdult != rightAdult { return leftAdult }
+
+            switch ($0.progress, $1.progress) {
+            case let (left?, right?) where left != right:
+                return left > right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil) where left.growthStage != right.growthStage:
+                return left.growthStage.number > right.growthStage.number
+            default:
+                return left.id.uuidString < right.id.uuidString
+            }
+        }.map(\.plant)
+    }
+
+    private static func maturityProgress(_ plant: APIOwnedPlant) -> Decimal? {
+        // Active growth profiles cap water at the Adult threshold.
+        guard plant.growthStage != .adult,
+              let target = plant.growthProgress.flatMap({ ExactAmount.integer($0.maximumGrowthMicroUnits) }),
+              let water = ExactAmount.integer(plant.growthMicroUnits),
+              target > 0, water < target else { return nil }
+        return water / target
+    }
+}
+
 /// Permanent acquisition progress within the full current catalogue, never owned-copy/page totals.
 struct CatalogCollectionCounts: Equatable {
     let collectedPlants: Int

@@ -158,6 +158,7 @@ private final class EditorTestService: GardenServing {
     func garden() async throws -> APIGarden { current }
     func inventory(after: UUID?) async throws -> APIInventory {
         if pauseInventory { pauseInventory = false; await withCheckedContinuation { inventoryGate = $0 } }
+        if checkReadCancellation { try Task.checkCancellation() }
         if let page = pages[after?.uuidString ?? "first"] { return page }
         let placed = Set(current.plants.map(\.id))
         let copies = fixture.inventory.plants + extraInventory
@@ -919,6 +920,51 @@ final class GardenEditorTests: XCTestCase {
         await store.start(); await store.loadMore()
         XCTAssertEqual(store.inventory.map(\.id), [first.id, second.id])
         XCTAssertNil(store.nextCursor)
+    }
+
+    func testInventoryPrefetchFillsFromSnapshotAndLeavesFurtherPagesManual() async throws {
+        let service = EditorTestService(try EditorContract.load()), store = try makeStore(service)
+        service.supportsSnapshots = true
+        let first = try XCTUnwrap(service.fixture.inventory.plants.first)
+        let following = (1..<APIInventory.pageSize).map { _ in
+            APIOwnedPlant(plantId: UUID(), speciesId: first.speciesId, variantId: first.variantId,
+                growthMicroUnits: "0", growthStage: .sprout, modelKey: first.modelKey,
+                thumbnailKey: first.thumbnailKey, placement: nil)
+        }
+        let last = try XCTUnwrap(following.last)
+        service.pages["first"] = APIInventory(plants: [first], nextCursor: first.id)
+        service.pages[first.id.uuidString] = APIInventory(plants: following, nextCursor: last.id)
+
+        XCTAssertNil(store.inventoryPrefetchCursor)
+        await store.start()
+        XCTAssertEqual(store.inventoryPrefetchCursor, first.id)
+        store.editing = true
+        await store.loadMore()
+
+        XCTAssertEqual(Set(store.storedPlants.map(\.id)), Set(([first] + following).map(\.id)))
+        XCTAssertNil(store.inventoryPrefetchCursor)
+        XCTAssertEqual(store.nextCursor, last.id)
+        XCTAssertTrue(service.bodies.isEmpty)
+    }
+
+    func testCancelledInventoryReadKeepsCursorWithoutShowingAnError() async throws {
+        let service = EditorTestService(try EditorContract.load()), store = try makeStore(service)
+        let first = try XCTUnwrap(service.fixture.inventory.plants.first)
+        service.pages["first"] = APIInventory(plants: [first], nextCursor: first.id)
+        await store.start()
+        service.pauseInventory = true
+        service.checkReadCancellation = true
+        let read = Task { await store.loadMore() }
+        for _ in 0..<1000 where service.inventoryGate == nil { try await Task.sleep(nanoseconds: 1_000_000) }
+        let gate = try XCTUnwrap(service.inventoryGate)
+        read.cancel()
+        gate.resume()
+        await read.value
+
+        XCTAssertEqual(store.inventory, [first])
+        XCTAssertEqual(store.inventoryPrefetchCursor, first.id)
+        XCTAssertFalse(store.inventoryLoading)
+        XCTAssertNil(store.feedback)
     }
 
     func testReadOnlyPaginationWorksWhileActivityBlocksEditing() async throws {

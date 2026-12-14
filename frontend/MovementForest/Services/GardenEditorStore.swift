@@ -81,7 +81,7 @@ final class GardenEditorStore: ObservableObject, Identifiable {
     @Published private(set) var draftPersistenceIssue: String?
     @Published var adultPreview = false
     private var needsRefresh = true
-    private var refreshInFlight = false
+    @Published private var refreshInFlight = false
     private var inventoryGeneration = UUID()
     private var started = false
     private var supportsSnapshots = false
@@ -98,6 +98,11 @@ final class GardenEditorStore: ObservableObject, Identifiable {
     var diagnosticScope: String { DiagnosticHistory.scope(server: service.serverID, user: profile.userId) }
     var canReadInventory: Bool {
         isActive && confirmed != nil && catalogue != nil && !refreshInFlight && pending == nil && !needsRefresh
+    }
+    var inventoryPrefetchCursor: UUID? {
+        // Garden snapshots include 30 stored copies. Fill a standard page when a plant grid opens.
+        guard canReadInventory, inventory.count < APIInventory.pageSize else { return nil }
+        return nextCursor
     }
     func canSellFromStorage(_ id: UUID) -> Bool {
         guard editing, canReadInventory, canEdit, !showingCached, !connectionBusy,
@@ -481,6 +486,7 @@ final class GardenEditorStore: ObservableObject, Identifiable {
             try persistConfirmed()
         } catch {
             guard isActive, generation == inventoryGeneration else { return }
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
             PlayerMessage.recordFailure("Inventory", error, scope: diagnosticScope)
             report("Stored plants couldn’t load. Try Load more again when connected.", source: .inventory)
         }

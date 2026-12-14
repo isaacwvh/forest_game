@@ -276,7 +276,7 @@ struct APIGardenRepository: GardenServing {
         catch let error as APIError where error.status == 404 { return nil }
     }
     func inventory(after: UUID?) async throws -> APIInventory {
-        var query = [URLQueryItem(name: "limit", value: "30")]
+        var query = [URLQueryItem(name: "limit", value: String(APIInventory.pageSize))]
         if let after = after { query.append(URLQueryItem(name: "after", value: after.uuidString)) }
         return try await client.request("v1/me/inventory", query: query)
     }

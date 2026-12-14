@@ -280,6 +280,62 @@ final class JournalPresentationTests: XCTestCase {
         XCTAssertTrue(CatalogPresentation.sortedVariants([]).isEmpty)
     }
 
+    private func inventoryPlant(
+        _ id: Int, species: String = "oak", variant: String = "standard", stage: GrowthStage = .sprout,
+        water: String = "0", maximum: String? = "1000"
+    ) -> APIOwnedPlant {
+        APIOwnedPlant(
+            plantId: UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", id))!,
+            speciesId: species, variantId: variant, growthMicroUnits: water, growthStage: stage,
+            modelKey: "", thumbnailKey: "", placement: nil,
+            growthProgress: maximum.map {
+                APIGrowthProgress(stageStartMicroUnits: "0", nextStageMicroUnits: nil, maximumGrowthMicroUnits: $0)
+            }
+        )
+    }
+
+    func testInventorySortGroupsSpeciesAndVariantsAcrossLoadedPages() {
+        let oakVariants = [
+            APIVariant(variantId: "b", displayName: "Amber", assetCatalogVersion: "1", stages: [:]),
+            APIVariant(variantId: "a", displayName: "Vined", assetCatalogVersion: "1", stages: [:])
+        ]
+        let catalogue = APICatalogue(
+            catalogVersion: "inventory-test", isFixture: true, coordinateUnit: "garden_unit",
+            gardenUnitMetres: 1, coordinateDecimalPlaces: 3, rotationDecimalPlaces: 2, species: [
+                APISpecies(speciesId: "ash", displayName: "Ash", clearanceRadius: 1, variants: [], rarity: "rare"),
+                APISpecies(speciesId: "oak", displayName: "Oak", clearanceRadius: 1, variants: oakVariants, rarity: "common"),
+                APISpecies(speciesId: "z-fern", displayName: "Fern", clearanceRadius: 1, variants: [], rarity: "common")
+            ]
+        )
+        let standardSprout = inventoryPlant(1)
+        let standardAdult = inventoryPlant(9, stage: .adult, water: "1000")
+        let variantA = inventoryPlant(5, variant: "a")
+        let variantB = inventoryPlant(2, variant: "b", stage: .adult, water: "1000")
+        let fern = inventoryPlant(8, species: "z-fern")
+        let ash = inventoryPlant(3, species: "ash")
+        let retired = inventoryPlant(4, species: "retired")
+
+        let firstPage = [standardSprout, variantB, ash]
+        let nextPage = [variantA, fern, retired, standardAdult]
+        let expected = [fern, standardAdult, standardSprout, variantA, variantB, ash, retired]
+        XCTAssertEqual(PlantInventoryPresentation.sortedPlants(firstPage + nextPage, catalogue: catalogue), expected)
+        XCTAssertEqual(PlantInventoryPresentation.sortedPlants(nextPage + firstPage, catalogue: catalogue), expected)
+    }
+
+    func testInventorySortUsesAdultStageAndPinnedWaterTargets() {
+        let adult = inventoryPlant(7, stage: .adult, water: "50", maximum: "50")
+        let cachedAdult = inventoryPlant(10, stage: .adult, water: "100", maximum: nil)
+        let closer = inventoryPlant(2, stage: .young, water: "80", maximum: "100")
+        let sameProgress = inventoryPlant(3, stage: .young, water: "800")
+        let further = inventoryPlant(1, stage: .young, water: "600")
+        let cachedYoung = inventoryPlant(6, stage: .young, water: "90", maximum: nil)
+        let invalidWater = inventoryPlant(5, stage: .young, water: "unavailable")
+        let cachedSprout = inventoryPlant(4, maximum: nil)
+        let expected = [adult, cachedAdult, closer, sameProgress, further, invalidWater, cachedYoung, cachedSprout]
+
+        XCTAssertEqual(PlantInventoryPresentation.sortedPlants(Array(expected.reversed()), catalogue: nil), expected)
+    }
+
     private func collectionCatalogue() -> APICatalogue {
         let species = [("oak", ["standard", "blue", "vined"]), ("moonwillow", ["standard", "silver"])].map { id, variants in
             APISpecies(speciesId: id, displayName: id, clearanceRadius: 1, variants: variants.map {

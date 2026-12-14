@@ -277,6 +277,9 @@ struct MyPlantsScreen: View {
                     .accessibilityLabel("Filter plants")
             }
         }
+        .task(id: store.inventoryPrefetchCursor) {
+            if store.inventoryPrefetchCursor != nil { await store.loadMore() }
+        }
         .refreshable { await store.refresh(); await collection?.refresh(scope: .home) }
         .fullScreenCover(item: $inspecting) { selection in
             OwnedPlantDetailScreen(store: store, copyID: selection.id, catalog: catalog,
@@ -287,7 +290,7 @@ struct MyPlantsScreen: View {
 
     private func grid(_ plants: [APIOwnedPlant], prefix: String) -> some View {
         JournalGrid {
-            ForEach(plants) { plant in
+            ForEach(PlantInventoryPresentation.sortedPlants(plants, catalogue: store.catalogue)) { plant in
                 OwnedPlantTile(plant: plant, store: store, catalog: catalog,
                     identifier: prefix + plant.id.uuidString) { inspecting = PlantInspection(id: plant.id) }
             }
