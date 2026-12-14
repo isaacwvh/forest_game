@@ -88,6 +88,14 @@ func (s *Server) syncActivity(r *http.Request, tx pgx.Tx, identity Identity) (an
 	if err != nil {
 		return nil, err
 	}
+	var deltaBase string
+	if mode == "compact" && s.CompactStorage && !s.DisableGardenReconciliation && r.URL.Query().Get("gardenBase") != "" && g.state == baseState {
+		presentation, err := gardenPresentation(ctx, tx, g, catalog, config)
+		if err != nil {
+			return nil, err
+		}
+		deltaBase, _ = presentation["freshness"].(string)
+	}
 	before, err := readEconomy(ctx, tx, owner.ID)
 	if err != nil {
 		return nil, err
@@ -125,11 +133,11 @@ func (s *Server) syncActivity(r *http.Request, tx pgx.Tx, identity Identity) (an
 		}
 		days = append(days, day)
 	}
-	return s.commitActivitySync(r, tx, owner, g, catalog, input, device, days, workouts, config, plants, before, at, today, milestone, expedition, mode, baseState)
+	return s.commitActivitySync(r, tx, owner, g, catalog, input, device, days, workouts, config, plants, before, at, today, milestone, expedition, mode, baseState, deltaBase)
 }
 
 func (s *Server) commitActivitySync(r *http.Request, tx pgx.Tx, owner Profile, g gardenRecord, catalog catalogueState,
-	input syncInput, device syncDevice, days []syncDay, workouts workoutPlan, config gardenStrategy, plants []activityPlant, before economyFacts, at, today time.Time, milestone milestonePolicy, expedition *uuid.UUID, mode string, baseState int64) (any, error) {
+	input syncInput, device syncDevice, days []syncDay, workouts workoutPlan, config gardenStrategy, plants []activityPlant, before economyFacts, at, today time.Time, milestone milestonePolicy, expedition *uuid.UUID, mode string, baseState int64, deltaBase string) (any, error) {
 	ctx := r.Context()
 	items, err := readPlacedSkillItems(ctx, tx, g)
 	if err != nil {
@@ -294,6 +302,30 @@ func (s *Server) commitActivitySync(r *http.Request, tx pgx.Tx, owner Profile, g
 		result["gardenId"] = g.id
 		if s.CompactStorage {
 			result["gardenStateVersion"] = g.state
+		}
+		if s.CompactStorage && !s.DisableGardenReconciliation && r.URL.Query().Get("gardenBase") != "" {
+			presentation, err := gardenPresentation(ctx, tx, g, catalog, config)
+			if err != nil {
+				return nil, err
+			}
+			result["gardenFreshness"] = presentation["freshness"]
+			if deltaBase == r.URL.Query().Get("gardenBase") && deltaBase != presentation["freshness"] {
+				changed := make([]uuid.UUID, 0)
+				for _, plant := range growth.plants {
+					if plant.growth != plant.before {
+						changed = append(changed, plant.id)
+					}
+				}
+				delta, _, err := presentGardenProjection(r, tx, g, view, nil, changed, presentation)
+				if err != nil {
+					return nil, err
+				}
+				capacity, err := s.plantCapacity(ctx, tx, g.owner)
+				if err != nil {
+					return nil, err
+				}
+				result["gardenDelta"] = map[string]any{"baseFreshness": deltaBase, "garden": delta, "capacity": capacity}
+			}
 		}
 		result["replayed"] = false
 	} else {

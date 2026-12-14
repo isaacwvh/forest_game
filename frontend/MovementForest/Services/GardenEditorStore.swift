@@ -271,6 +271,7 @@ final class GardenEditorStore: ObservableObject, Identifiable {
             inventory = plants
             acceptCapacity(updatedCapacity)
             garden.stateVersion = base + 1
+            garden.freshness = nil
             confirmed = garden
             updateDraftFacts(garden, plants: [plant])
         } else if receipt.purchaseId != nil, let rows = receipt.ownedItems, !rows.isEmpty,
@@ -282,6 +283,7 @@ final class GardenEditorStore: ObservableObject, Identifiable {
                 .sorted { $0.id.uuidString < $1.id.uuidString }
             itemCapacity = updatedCapacity
             garden.stateVersion = base + 1
+            garden.freshness = nil
             confirmed = garden
             updateDraftFacts(garden, items: rows)
         } else {
@@ -313,8 +315,32 @@ final class GardenEditorStore: ObservableObject, Identifiable {
         if pending != nil { await retryPending() } else { await refresh() }
     }
 
-    func refresh() async {
+    var activityGardenBase: String? {
+        guard readyForMutation, !showingCached, inventoryStateVersion == confirmed?.stateVersion else { return nil }
+        return confirmed?.freshness
+    }
+
+    func applyActivityDelta(_ delta: APIActivityGardenDelta, at date: Date, requestID: UUID?) throws -> Bool {
+        guard let baseline = confirmed, activityGardenBase == delta.baseFreshness,
+              baseline.gardenId == delta.garden.gardenId, baseline.catalogVersion == delta.garden.catalogVersion,
+              baseline.layoutVersion == delta.garden.layoutVersion, baseline.stateVersion <= delta.garden.stateVersion,
+              delta.garden.freshness != nil else { return false }
+        let changes = delta.garden.plants
+        guard Set(changes.map(\.id)).count == changes.count else { return false }
+        let byID = Dictionary(uniqueKeysWithValues: changes.map { ($0.id, $0) })
+        guard Set(byID.keys).isSubset(of: Set(baseline.plants.map(\.id))) else { return false }
+        var updatedGarden = delta.garden
+        updatedGarden.plants = baseline.plants.map { byID[$0.id] ?? $0 }
+        updatedGarden.items = baseline.items
+        guard try applyActivityReceipt(updatedGarden, at: date, requestID: requestID,
+                                       inventoryBase: baseline.stateVersion) else { return false }
+        acceptCapacity(delta.capacity)
+        return true
+    }
+
+    func refresh(allowUnchanged: Bool = false) async {
         guard isActive, pending == nil, !refreshInFlight, !recoveryLocked else { return }
+        let current = allowUnchanged ? activityGardenBase : nil
         refreshInFlight = true
         let previousState = state, previousNeedsRefresh = needsRefresh
         state = .loading; candidate = nil; itemCandidate = nil; needsRefresh = true
@@ -323,17 +349,27 @@ final class GardenEditorStore: ObservableObject, Identifiable {
         // A swipe control can cancel its caller while the read is still useful.
         // Finish independently, retaining the existing account and version guards.
         let work = Task { @MainActor in
-            await readCurrent(previousState: previousState, previousNeedsRefresh: previousNeedsRefresh)
+            await readCurrent(previousState: previousState, previousNeedsRefresh: previousNeedsRefresh, ifCurrent: current)
         }
         await work.value
     }
 
-    private func readCurrent(previousState: GardenSaveState, previousNeedsRefresh: Bool) async {
+    private func readCurrent(previousState: GardenSaveState, previousNeedsRefresh: Bool, ifCurrent: String?) async {
         guard isActive, pending == nil, !recoveryLocked else { return }
         do {
-            if let snapshot = try await service.snapshot(catalogVersion: catalogue?.catalogVersion) {
+            if let response = try await service.snapshot(catalogVersion: catalogue?.catalogVersion, ifCurrent: ifCurrent) {
                 guard isActive else { return }
-                try acceptSnapshot(snapshot)
+                switch response {
+                case .unchanged:
+                    guard let ifCurrent, confirmed?.freshness == ifCurrent else {
+                        throw ForestError.invalidData("The garden changed while loading. Refresh to try again.")
+                    }
+                    needsRefresh = false; state = .ready
+                    if feedback?.id == lastReadIssue { feedback = nil }
+                    lastReadIssue = nil
+                case .snapshot(let snapshot):
+                    try acceptSnapshot(snapshot)
+                }
                 return
             }
             supportsSnapshots = false

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"math/big"
@@ -53,7 +54,7 @@ func (s *Server) visitor(r *http.Request, tx pgx.Tx, id Identity) (any, error) {
 	if err := runtime.persist(ctx, tx); err != nil {
 		return nil, err
 	}
-	return s.visitorSummary(ctx, tx, owner.ID, runtime)
+	return s.visitorSummary(ctx, tx, owner.ID, runtime, !s.DisableVisitorOptimizations && r.URL.Query().Get("view") == "compact")
 }
 
 func (s *Server) settleVisitors(ctx context.Context, tx pgx.Tx, owner Profile, heartbeat bool) (*visitorRuntime, error) {
@@ -295,7 +296,7 @@ func (v *visitorRuntime) close(ctx context.Context, tx pgx.Tx, at time.Time) err
 	return expireVisitorOpportunities(ctx, tx, v.state.garden, at, true)
 }
 
-func (s *Server) visitorSummary(ctx context.Context, tx pgx.Tx, owner string, v *visitorRuntime) (map[string]any, error) {
+func (s *Server) visitorSummary(ctx context.Context, tx pgx.Tx, owner string, v *visitorRuntime, compact bool) (map[string]any, error) {
 	var sequence, economy, tokens, active, offline int64
 	err := tx.QueryRow(ctx, `
 SELECT COALESCE((SELECT sequence FROM visitor_controls WHERE owner_id=$1),0),
@@ -330,9 +331,12 @@ FROM visitor_wallets w WHERE w.owner_id=$1`, owner).Scan(&sequence, &economy, &t
 	if opportunities == nil {
 		opportunities = []map[string]any{}
 	}
-	sources, err := s.contextSources(ctx, tx, v.state.context)
-	if err != nil {
-		return nil, err
+	var sources json.RawMessage
+	if !compact {
+		sources, err = s.contextSources(ctx, tx, v.state.context)
+		if err != nil {
+			return nil, err
+		}
 	}
 	stored := new(big.Rat).Add(big.NewRat(v.state.whole, 1), v.state.remainder)
 	micro := new(big.Rat).Mul(stored, big.NewRat(1_000_000, 1))
@@ -350,18 +354,24 @@ FROM visitor_wallets w WHERE w.owner_id=$1`, owner).Scan(&sequence, &economy, &t
 			untilFull = &value
 		}
 	}
-	return map[string]any{
+	summary := map[string]any{
 		"controlProtocol": 1, "controlSequence": sequence, "arrivalProtocol": v.config.protocol,
 		"gardenId": v.state.garden, "serverTime": v.at, "version": v.state.version,
 		"contextId": v.config.id, "ruleVersion": v.config.rule, "isFixture": v.config.fixture,
-		"totalAttractionMicroUnits": v.config.attraction, "sources": sources,
-		"storedVisitsMicroUnits": microUnits, "claimableVisits": numberString(v.state.whole),
+		"totalAttractionMicroUnits": v.config.attraction,
+		"storedVisitsMicroUnits":    microUnits, "claimableVisits": numberString(v.state.whole),
 		"capacity": v.config.capacity, "activeVisitsPerHour": hourly(v.config.active),
 		"offlineVisitsPerHour": hourly(v.config.offline), "secondsUntilFull": untilFull,
 		"tokenBalance": numberString(tokens), "economyVersion": economy, "hostedActive": numberString(active),
 		"hostedOffline": numberString(offline), "hostedTotal": new(big.Int).Add(big.NewInt(active), big.NewInt(offline)).String(),
 		"heartbeatSeconds": v.config.heartbeat, "session": v.active, "opportunities": opportunities,
-	}, nil
+	}
+	if compact {
+		summary["supportsDirectControls"] = true
+	} else {
+		summary["sources"] = sources
+	}
+	return summary, nil
 }
 
 func hourly(rate *big.Rat) string {

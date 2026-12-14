@@ -38,6 +38,8 @@ final class VisitorCoordinator: ObservableObject {
     private var lastConnectionIssue: UUID?
     @Published private(set) var confirmedTokenBalance: String?
     @Published private(set) var tokenRewards: [ConfirmedTokenReward] = []
+    @Published private(set) var pendingWelcomeFeedback: UUID?
+    @Published private(set) var pendingCollectionFeedback: UUID?
     private var liveRewardIDs = Set<UUID>()
     private var economyVersion: Int64 = -1
     var onWallet: ((String, Int64) -> Void)?
@@ -88,7 +90,7 @@ final class VisitorCoordinator: ObservableObject {
     var canCollect: Bool {
         canRequestReward && (summary.flatMap { ExactAmount.integer($0.claimableVisits) } ?? 0) > 0
     }
-    var collecting: Bool { queuedReward?.kind == .claim || pending?.kind == .claim }
+    var collecting: Bool { pendingCollectionFeedback != nil || queuedReward?.kind == .claim || pending?.kind == .claim }
     var recoveringRequest: Bool { pending != nil && !busy }
     var confirmingReward: Bool {
         welcomingID != nil || queuedReward != nil || pending?.kind == .welcome || pending?.kind == .claim
@@ -119,7 +121,10 @@ final class VisitorCoordinator: ObservableObject {
         guard attached else { return }
         guard eligible != value else { return }
         if !value { clearTokenFeedback() }
-        eligible = value; needsRead = true; nextPoll = 0
+        eligible = value; nextPoll = 0
+        if summary?.supportsDirectControls != true || summary?.controlProtocol != 1 || summary?.controlSequence == nil {
+            needsRead = true
+        }
         if reconcile { Task { [weak self] in await self?.tick(force: true) } }
     }
 
@@ -154,7 +159,6 @@ final class VisitorCoordinator: ObservableObject {
                 }
                 apply(value)
                 DiagnosticHistory.shared.record("Visitors", "confirmed \(operation.kind.rawValue)", requestID: operation.id.uuidString, scope: scope)
-                try await persist { VisitorJournalState(pending: self.queuedReward) }
                 if let reward = reward {
                     // Only operations initiated in this visible session may celebrate.
                     // Recovered journal entries and ordinary wallet refreshes stay quiet.
@@ -162,13 +166,16 @@ final class VisitorCoordinator: ObservableObject {
                     if live, eligible, reward.requestId == operation.id,
                        let amount = ExactAmount.integer(reward.tokens), amount > 0,
                        tokenRewards.count < 4 {
-                        tokenRewards.append(.init(id: operation.id, amount: NSDecimalNumber(decimal: amount).stringValue))
+                        tokenRewards.append(.init(id: operation.id, amount: NSDecimalNumber(decimal: amount).stringValue,
+                                                  shimmer: operation.kind == .welcome))
                     }
+                    finishPendingFeedback(operation.id)
                     report(reward.visits == "0" ? "No whole stored visits to collect yet." :
                         "Welcomed \(reward.visits) · +\(reward.tokens) visitor tokens", kind: .success)
                     DiagnosticHistory.shared.record("Visitors", "reward visits=\(reward.visits) tokens=\(reward.tokens)",
                         requestID: operation.id.uuidString, scope: scope)
                 }
+                try await persist { VisitorJournalState(pending: self.queuedReward) }
             } catch let recovery as RequestRecovery {
                 let isControl = [.start, .heartbeat, .end].contains(operation.kind)
                 try recovery.validate(id: operation.id, operation: "visitor_" + operation.kind.rawValue, control: isControl)
@@ -179,12 +186,14 @@ final class VisitorCoordinator: ObservableObject {
                 // remains durable and is drained with its original UUID/body.
                 try await persist { VisitorJournalState(pending: self.queuedReward) }
                 liveRewardIDs.remove(operation.id)
+                finishPendingFeedback(operation.id)
                 needsRead = false
             } catch let error as APIError where (400..<500).contains(error.status) &&
                         ![401, 408, 426, 429].contains(error.status) && error.code != "idempotency_conflict" {
                 guard attached else { return }
                 try await persist { VisitorJournalState(pending: self.queuedReward) }
                 liveRewardIDs.remove(operation.id)
+                finishPendingFeedback(operation.id)
                 needsRead = true; connected = false
                 throw error
             }
@@ -225,8 +234,8 @@ final class VisitorCoordinator: ObservableObject {
     private func submit(_ kind: PendingVisitorOperation.Kind, target: UUID? = nil) async throws {
         guard pending == nil, attached else { return }
         let request = try operation(kind, target: target)
+        beginRewardFeedback(request)
         try await persist { VisitorJournalState(pending: request) }
-        if eligible && (kind == .welcome || kind == .claim) { liveRewardIDs.insert(request.id) }
         try await recover()
     }
 
@@ -234,9 +243,32 @@ final class VisitorCoordinator: ObservableObject {
         tokenRewards.removeAll { $0.id == id }
     }
 
+    private func beginRewardFeedback(_ request: PendingVisitorOperation) {
+        guard eligible, request.kind == .welcome || request.kind == .claim else { return }
+        liveRewardIDs.insert(request.id)
+        if !tokenRewards.isEmpty { tokenRewards = [] }
+        if request.kind == .welcome { pendingWelcomeFeedback = request.id }
+        else { pendingCollectionFeedback = request.id }
+    }
+
+    private func finishPendingFeedback(_ id: UUID) {
+        if pendingWelcomeFeedback == id { pendingWelcomeFeedback = nil }
+        if pendingCollectionFeedback == id { pendingCollectionFeedback = nil }
+    }
+
+    private func clearUnsavedFeedback() {
+        let durable = [pending?.id, queuedReward?.id]
+        for id in [pendingWelcomeFeedback, pendingCollectionFeedback].compactMap({ $0 }) where !durable.contains(id) {
+            liveRewardIDs.remove(id)
+            finishPendingFeedback(id)
+        }
+    }
+
     func clearTokenFeedback() {
         if !tokenRewards.isEmpty { tokenRewards = [] }
         liveRewardIDs = []
+        pendingWelcomeFeedback = nil
+        pendingCollectionFeedback = nil
     }
 
     func tick(force: Bool = false) async {
@@ -246,13 +278,22 @@ final class VisitorCoordinator: ObservableObject {
         guard force || !journalReady || eligible || needsRead || pending != nil ||
               summary?.session?.installationId == installationID else { return }
         busy = true
-        defer { busy = false; nextPoll = uptime() + Double(summary?.heartbeatSeconds ?? 10) }
+        let startedEligible = eligible
+        defer {
+            busy = false
+            nextPoll = uptime() + Double(summary?.heartbeatSeconds ?? 10)
+            if attached && startedEligible != eligible {
+                nextPoll = 0
+                Task { [weak self] in await self?.tick() }
+            }
+        }
         do {
             await prepare()
             guard attached, journalReady, !recoveryLocked else { return }
             try await recover()
             guard attached, pending == nil else { return }
-            if needsRead || summary == nil {
+            let expired = summary?.session.map { $0.leaseExpiresAt <= (serverNow ?? .distantFuture) } ?? false
+            if needsRead || summary == nil || expired {
                 let value = try await service.read()
                 guard attached else { return }
                 apply(value); needsRead = false
@@ -305,6 +346,7 @@ final class VisitorCoordinator: ObservableObject {
         if pending?.kind == .heartbeat {
             do {
                 let request = try operation(kind, target: target)
+                beginRewardFeedback(request)
                 try await persist {
                     // A heartbeat may finish before this write acquires its slot.
                     guard self.queuedReward == nil,
@@ -314,12 +356,12 @@ final class VisitorCoordinator: ObservableObject {
                     return self.pending == nil ? VisitorJournalState(pending: request) :
                         VisitorJournalState(pending: self.pending, queuedReward: request)
                 }
-                if eligible { liveRewardIDs.insert(request.id) }
                 if !busy { await tick(force: true) }
             } catch {
                 guard attached else { return }
                 PlayerMessage.recordFailure("Visitors", error,
                     scope: DiagnosticHistory.scope(server: service.serverID, user: userID))
+                clearUnsavedFeedback()
                 report("The visitor tap could not be saved. Please try again.")
             }
             return
@@ -332,7 +374,12 @@ final class VisitorCoordinator: ObservableObject {
             connected = false; needsRead = true
             PlayerMessage.recordFailure("Visitors", error, requestID: pending?.id.uuidString,
                 scope: DiagnosticHistory.scope(server: service.serverID, user: userID))
-            report("Reward not yet confirmed. Retry to recover the saved request.", kind: .uncertain)
+            clearUnsavedFeedback()
+            if pending?.kind == kind || queuedReward?.kind == kind {
+                report("Reward not yet confirmed. Retry to recover the saved request.", kind: .uncertain)
+            } else {
+                report(PlayerMessage.failure(error, fallback: "The visitor reward could not be collected."))
+            }
         }
     }
 }

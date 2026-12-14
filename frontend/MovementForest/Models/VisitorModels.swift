@@ -32,7 +32,7 @@ struct APIVisitorSummary: Codable, Equatable {
     let ruleVersion: String
     let isFixture: Bool
     let totalAttractionMicroUnits: String
-    let sources: [APIVisitorSource]
+    let sources: [APIVisitorSource]?
     let storedVisitsMicroUnits: String
     let claimableVisits: String
     let capacity: Int
@@ -50,6 +50,7 @@ struct APIVisitorSummary: Codable, Equatable {
     var activeVisitsPerHour: String? = nil
     var controlProtocol: Int? = nil
     var controlSequence: Int64? = nil
+    var supportsDirectControls: Bool? = nil
 }
 
 struct APIVisitorReward: Codable {
@@ -110,14 +111,17 @@ protocol VisitorServing {
 struct APIVisitorRepository: VisitorServing {
     let client: APIClient
     var serverID: String { client.baseURL.absoluteString }
-    func read() async throws -> APIVisitorSummary { try await client.request("v1/me/visitors") }
+    private var compactView: [URLQueryItem] { [URLQueryItem(name: "view", value: "compact")] }
+    func read() async throws -> APIVisitorSummary {
+        try await client.request("v1/me/visitors", query: compactView)
+    }
     func mutate(_ operation: PendingVisitorOperation) async throws -> (APIVisitorSummary, APIVisitorReward?) {
         try operation.validate()
         if operation.kind == .welcome || operation.kind == .claim {
-            let reward: APIVisitorReward = try await client.request("v1/me/" + operation.path, method: "POST", body: operation.body)
+            let reward: APIVisitorReward = try await client.request("v1/me/" + operation.path, method: "POST", body: operation.body, query: compactView)
             return (reward.summary, reward)
         }
-        let summary: APIVisitorSummary = try await client.request("v1/me/" + operation.path, method: "POST", body: operation.body)
+        let summary: APIVisitorSummary = try await client.request("v1/me/" + operation.path, method: "POST", body: operation.body, query: compactView)
         return (summary, nil)
     }
 }

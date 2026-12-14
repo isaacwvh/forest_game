@@ -82,6 +82,7 @@ struct APIGarden: Codable, Equatable {
     var items: [APIOwnedItem]? = nil
     var dailyWater: [APIDailyItemWater]? = nil
     var stepTierWater: [APIStepTierWater]? = nil
+    var freshness: String? = nil
 
     func rendered(catalogue: APICatalogue, assets: any AssetCatalogProviding) throws -> GardenSnapshot {
         guard coordinateUnit == "garden_unit", catalogue.coordinateUnit == coordinateUnit,
@@ -368,6 +369,19 @@ struct GardenEditResult: Codable {
     var replayed: Bool? = nil
     var inventoryBaseStateVersion: Int64? = nil
     var capacity: APIInventoryCapacity? = nil
+}
+
+enum APIGardenRefresh: Decodable {
+    case unchanged
+    case snapshot(APIGardenSnapshot)
+
+    private enum CodingKeys: String, CodingKey { case unchanged }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        if try fields.decodeIfPresent(Bool.self, forKey: .unchanged) == true { self = .unchanged }
+        else { self = .snapshot(try APIGardenSnapshot(from: decoder)) }
+    }
 }
 
 struct APIGardenSnapshot: Codable {

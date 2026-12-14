@@ -135,4 +135,5 @@ final class GardenEffectsCoordinator {
 struct ConfirmedTokenReward: Equatable, Identifiable {
     let id: UUID
     let amount: String
+    var shimmer = true
 }

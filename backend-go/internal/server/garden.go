@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -75,6 +77,13 @@ func (s *Server) readGarden(r *http.Request, tx pgx.Tx, id Identity, snapshot bo
 	if err != nil {
 		return nil, err
 	}
+	presentation, err := gardenPresentation(ctx, tx, g, catalog, config)
+	if err != nil {
+		return nil, err
+	}
+	if snapshot && !s.DisableGardenReconciliation && r.URL.Query().Get("ifCurrent") == presentation["freshness"] {
+		return map[string]any{"unchanged": true}, nil
+	}
 	proposal, err := loadGardenCopies(ctx, tx, g, gardenRequest{})
 	if err != nil {
 		return nil, err
@@ -84,7 +93,7 @@ func (s *Server) readGarden(r *http.Request, tx pgx.Tx, id Identity, snapshot bo
 	if err != nil {
 		return nil, err
 	}
-	garden, _, err := presentGarden(r, tx, g, catalog, config, view, nil)
+	garden, _, err := presentGardenProjection(r, tx, g, view, nil, nil, presentation)
 	if err != nil {
 		return nil, err
 	}
@@ -111,10 +120,18 @@ func (s *Server) readGarden(r *http.Request, tx pgx.Tx, id Identity, snapshot bo
 }
 
 func presentGarden(r *http.Request, tx pgx.Tx, g gardenRecord, catalog catalogueState, config gardenStrategy, view gardenEvaluation, actions []gardenAction) (map[string]any, []json.RawMessage, error) {
+	presentation, err := gardenPresentation(r.Context(), tx, g, catalog, config)
+	if err != nil {
+		return nil, nil, err
+	}
+	return presentGardenProjection(r, tx, g, view, actions, nil, presentation)
+}
+
+func presentGardenProjection(r *http.Request, tx pgx.Tx, g gardenRecord, view gardenEvaluation, actions []gardenAction, changed []uuid.UUID, presentation map[string]any) (map[string]any, []json.RawMessage, error) {
 	ctx := r.Context()
 	plants := make([]json.RawMessage, 0, len(view.facts))
 	updated := make([]json.RawMessage, 0, len(actions))
-	if len(view.facts) > 0 || len(actions) > 0 {
+	if changed == nil && (len(view.facts) > 0 || len(actions) > 0) || len(changed) > 0 {
 		ids := make([]uuid.UUID, 0, len(actions))
 		for _, a := range actions {
 			ids = append(ids, a.id)
@@ -127,9 +144,9 @@ func presentGarden(r *http.Request, tx pgx.Tx, g gardenRecord, catalog catalogue
 				cached = append(cached, fact.id)
 			}
 		}
-		rows, err := tx.Query(ctx, plantQueryWithSkillProjection(`p.owner_id=$1 AND (p.id=ANY($3::uuid[]) OR
+		rows, err := tx.Query(ctx, plantQueryWithSkillProjection(`p.owner_id=$1 AND ($5::uuid[] IS NULL OR p.id=ANY($5)) AND (p.id=ANY($3::uuid[]) OR
 			EXISTS(SELECT 1 FROM garden_placements l WHERE l.plant_id=p.id AND l.garden_id=$2))`,
-			"CASE WHEN p.id=ANY($4::uuid[]) THEN NULL ELSE "+plantSkillProjection+" END"), g.owner, g.id, ids, cached)
+			"CASE WHEN p.id=ANY($4::uuid[]) THEN NULL ELSE "+plantSkillProjection+" END"), g.owner, g.id, ids, cached, changed)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -165,7 +182,11 @@ func presentGarden(r *http.Request, tx pgx.Tx, g gardenRecord, catalog catalogue
 				plants = append(plants, doc)
 			}
 		}
-		if len(plants) != len(view.facts) {
+		expected := len(view.facts)
+		if changed != nil {
+			expected = len(changed)
+		}
+		if len(plants) != expected {
 			return nil, nil, gardenPresentationUnavailable
 		}
 		for _, id := range ids {
@@ -174,6 +195,12 @@ func presentGarden(r *http.Request, tx pgx.Tx, g gardenRecord, catalog catalogue
 			}
 			updated = append(updated, byID[id])
 		}
+	}
+	presentation["plants"] = plants
+	presentation["totalAttractionMicroUnits"] = numberString(view.attraction)
+	presentation["skillSummary"] = view.summary
+	if changed != nil {
+		return presentation, updated, nil
 	}
 	items, err := readItems(ctx, tx, "o.owner_id=$1 AND p.garden_id=$2 ORDER BY o.id", g.owner, g.id)
 	if err != nil {
@@ -188,19 +215,31 @@ func presentGarden(r *http.Request, tx pgx.Tx, g gardenRecord, catalog catalogue
 			return nil, nil, itemContentUpdate
 		}
 	}
+	presentation["items"] = items
+	return presentation, updated, nil
+}
+
+func gardenPresentation(ctx context.Context, tx pgx.Tx, g gardenRecord, catalog catalogueState, config gardenStrategy) (map[string]any, error) {
 	stepWater, err := recentStepWater(ctx, tx, g)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	dailyWater, err := recentDailyWater(ctx, tx, g, config.day)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return map[string]any{"gardenId": g.id, "visibility": g.visibility, "width": json.Number(g.width), "depth": json.Number(g.depth),
+	presentation := map[string]any{"gardenId": g.id, "visibility": g.visibility, "width": json.Number(g.width), "depth": json.Number(g.depth),
 		"coordinateUnit": "garden_unit", "gardenUnitMetres": catalog.Metres, "catalogVersion": catalog.Version,
-		"layoutVersion": g.layout, "stateVersion": g.state, "plants": plants, "items": items,
-		"totalAttractionMicroUnits": numberString(view.attraction), "skillSummary": view.summary, "strategyContext": config.document(),
-		"dailyWater": dailyWater, "stepTierWater": stepWater}, updated, nil
+		"layoutVersion": g.layout, "stateVersion": g.state, "strategyContext": config.document(),
+		"dailyWater": dailyWater, "stepTierWater": stepWater}
+	// Versions cover membership and growth. Strategy and displayed grant facts can
+	// change at a time boundary even when no plant row changed.
+	encoded, err := json.Marshal(presentation)
+	if err != nil {
+		return nil, err
+	}
+	presentation["freshness"] = fmt.Sprintf("%x", sha256.Sum256(encoded))
+	return presentation, nil
 }
 
 func (s *Server) discovery(r *http.Request, tx pgx.Tx, id Identity) (any, error) {

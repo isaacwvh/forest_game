@@ -178,11 +178,16 @@ protocol ActivityServing {
     func enrol(body: Data) async throws -> APIActivityEnrolment
     func sync(body: Data) async throws -> APIActivitySyncResult
     func sync(body: Data, receipt: ActivityReceiptMode?) async throws -> APIActivitySyncResult
+    func sync(body: Data, receipt: ActivityReceiptMode?, gardenBase: String?) async throws -> APIActivitySyncResult
     func recaps(after: UUID?) async throws -> APIRewardRecaps
     func acknowledge(recap: UUID, body: Data) async throws -> APIRecapAcknowledgement
 }
 
 extension ActivityServing {
+    func sync(body: Data, receipt: ActivityReceiptMode?, gardenBase: String?) async throws -> APIActivitySyncResult {
+        try await sync(body: body, receipt: receipt)
+    }
+
     func sync(body: Data, receipt: ActivityReceiptMode?) async throws -> APIActivitySyncResult {
         try await sync(body: body)
     }
@@ -199,7 +204,11 @@ struct APIActivityRepository: ActivityServing {
         try await sync(body: body, receipt: nil)
     }
     func sync(body: Data, receipt: ActivityReceiptMode?) async throws -> APIActivitySyncResult {
-        let query = receipt.map { [URLQueryItem(name: "receipt", value: $0.rawValue)] } ?? []
+        try await sync(body: body, receipt: receipt, gardenBase: nil)
+    }
+    func sync(body: Data, receipt: ActivityReceiptMode?, gardenBase: String?) async throws -> APIActivitySyncResult {
+        var query = receipt.map { [URLQueryItem(name: "receipt", value: $0.rawValue)] } ?? []
+        if let gardenBase { query.append(URLQueryItem(name: "gardenBase", value: gardenBase)) }
         return try await client.request("v1/activity/sync", method: "POST", body: body, query: query)
     }
     func recaps(after: UUID?) async throws -> APIRewardRecaps {
@@ -225,9 +234,14 @@ protocol GardenServing {
     func compactStrategySignature(_ signature: String) -> String?
     func items(after: UUID?) async throws -> APIItemInventory
     func snapshot(catalogVersion: String?) async throws -> APIGardenSnapshot?
+    func snapshot(catalogVersion: String?, ifCurrent: String?) async throws -> APIGardenRefresh?
 }
 
 extension GardenServing {
+    func snapshot(catalogVersion: String?, ifCurrent: String?) async throws -> APIGardenRefresh? {
+        try await snapshot(catalogVersion: catalogVersion).map(APIGardenRefresh.snapshot)
+    }
+
     func compactStrategySignature(_ signature: String) -> String? { nil }
     func edit(body: Data, knownInventoryStateVersion: Int64?) async throws -> GardenEditResult {
         try await edit(body: body)
@@ -252,6 +266,12 @@ struct APIGardenRepository: GardenServing {
     func garden() async throws -> APIGarden { try await client.request("v1/me/garden") }
     func snapshot(catalogVersion: String?) async throws -> APIGardenSnapshot? {
         let query = catalogVersion.map { [URLQueryItem(name: "catalogVersion", value: $0)] } ?? []
+        do { return try await client.request("v1/me/garden/snapshot", query: query) }
+        catch let error as APIError where error.status == 404 { return nil }
+    }
+    func snapshot(catalogVersion: String?, ifCurrent: String?) async throws -> APIGardenRefresh? {
+        var query = catalogVersion.map { [URLQueryItem(name: "catalogVersion", value: $0)] } ?? []
+        if let ifCurrent { query.append(URLQueryItem(name: "ifCurrent", value: ifCurrent)) }
         do { return try await client.request("v1/me/garden/snapshot", query: query) }
         catch let error as APIError where error.status == 404 { return nil }
     }

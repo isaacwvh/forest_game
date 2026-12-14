@@ -111,6 +111,55 @@ final class VisitorTests: XCTestCase {
         XCTAssertEqual(service.operations.map(\.kind), [.start])
     }
 
+    func testSequencedVisitorControlsReuseLastSummaryAcrossEligibilityChanges() async throws {
+        let fixture = try VisitorContract.load(), service = FakeVisitors(try VisitorContract.load())
+        let store = VisitorCoordinator(userID: UUID(), installationID: try XCTUnwrap(fixture.active.session?.installationId),
+                                       service: service, journal: MemoryVisitorJournal())
+        store.apply(try changed(fixture.active, ["controlProtocol": 1, "controlSequence": 1, "supportsDirectControls": true]))
+        store.setEligible(true, reconcile: false)
+        // The first read establishes a live server connection before reuse.
+        service.current = try changed(fixture.active, ["controlProtocol": 1, "controlSequence": 1, "supportsDirectControls": true])
+        await store.tick(force: true)
+        let reads = service.readCalls
+        store.setEligible(false, reconcile: false)
+        await store.tick(force: true)
+        store.setEligible(true, reconcile: false)
+        await store.tick(force: true)
+        XCTAssertEqual(service.readCalls, reads)
+        XCTAssertEqual(Array(service.operations.suffix(2).map(\.kind)), [.end, .start])
+    }
+
+    func testWelcomeAndCollectionFeedbackPrecedeConfirmation() async throws {
+        let fixture = try VisitorContract.load(), service = FakeVisitors(try VisitorContract.load())
+        let store = VisitorCoordinator(userID: UUID(), installationID: try XCTUnwrap(fixture.active.session?.installationId),
+                                       service: service, journal: MemoryVisitorJournal())
+        store.setEligible(true, reconcile: false)
+        await store.tick(force: true)
+        service.onMutation = {
+            XCTAssertNotNil(store.pendingWelcomeFeedback)
+            XCTAssertEqual(store.tokenBalance, fixture.active.tokenBalance)
+            XCTAssertTrue(store.tokenRewards.isEmpty)
+        }
+        await store.welcome(try XCTUnwrap(store.visibleOpportunity))
+        XCTAssertNil(store.pendingWelcomeFeedback)
+        let welcome = try XCTUnwrap(store.tokenRewards.first)
+        XCTAssertEqual(welcome.id, service.operations.last?.id)
+        XCTAssertEqual(store.tokenBalance, fixture.welcome.summary.tokenBalance)
+        store.finishTokenFeedback(welcome.id)
+
+        store.apply(fixture.stored)
+        service.onMutation = {
+            XCTAssertNotNil(store.pendingCollectionFeedback)
+            XCTAssertEqual(store.tokenBalance, fixture.stored.tokenBalance)
+            XCTAssertTrue(store.tokenRewards.isEmpty)
+        }
+        await store.claim()
+        XCTAssertNil(store.pendingCollectionFeedback)
+        XCTAssertEqual(store.tokenBalance, fixture.claim.summary.tokenBalance)
+        XCTAssertEqual(store.tokenRewards.count, 1)
+        XCTAssertFalse(try XCTUnwrap(store.tokenRewards.first).shimmer)
+    }
+
     func testStaleControlRecoveryPreservesQueuedRewardAndStaysQuiet() async throws {
         let f = try VisitorContract.load(), service = FakeVisitors(try VisitorContract.load())
         service.current = f.active

@@ -115,15 +115,20 @@ func run() error {
 		return errors.New("database pool unavailable")
 	}
 	defer pool.Close()
-	compactStorage := false
-	if raw := os.Getenv("FOREST_COMPACT_STORAGE_ENABLED"); raw != "" {
-		var parseErr error
-		compactStorage, parseErr = strconv.ParseBool(raw)
-		if parseErr != nil {
-			return errors.New("FOREST_COMPACT_STORAGE_ENABLED must be a boolean")
-		}
+	compactStorage, err := booleanEnvironment("FOREST_COMPACT_STORAGE_ENABLED")
+	if err != nil {
+		return err
 	}
-	app := &server.Server{Pool: pool, Auth: verifier, Environment: environment, CompactStorage: compactStorage}
+	legacyVisitors, err := booleanEnvironment("FOREST_VISITOR_LEGACY_RESPONSES")
+	if err != nil {
+		return err
+	}
+	fullGardens, err := booleanEnvironment("FOREST_GARDEN_FULL_REFRESH")
+	if err != nil {
+		return err
+	}
+	app := &server.Server{Pool: pool, Auth: verifier, Environment: environment, CompactStorage: compactStorage,
+		DisableVisitorOptimizations: legacyVisitors, DisableGardenReconciliation: fullGardens}
 	handler := app.Handler()
 	if command == "worker" {
 		app.WorkerConfig, err = workerConfig(environment)
@@ -153,6 +158,18 @@ func run() error {
 		}
 	}
 	return nil
+}
+
+func booleanEnvironment(key string) (bool, error) {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return false, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean", key)
+	}
+	return value, nil
 }
 
 func port() string {

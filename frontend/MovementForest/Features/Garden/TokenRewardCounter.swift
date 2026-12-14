@@ -5,6 +5,7 @@ import UIKit
 struct TokenRewardCounter: View {
     let balance: String
     var reward: ConfirmedTokenReward?
+    var pendingWelcome: UUID?
     var finished: (UUID) -> Void = { _ in }
     var reduceMotionOverride = false
     var reservesRewardSpace = true
@@ -13,6 +14,7 @@ struct TokenRewardCounter: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var sweep: CGFloat = -1
     @State private var fading = false
+    @State private var lastShimmer: UUID?
     @ScaledMetric(relativeTo: .subheadline) private var rewardSpace: CGFloat = 22
     private var motionReduced: Bool { reduceMotion || reduceMotionOverride }
 
@@ -30,7 +32,7 @@ struct TokenRewardCounter: View {
     var body: some View {
         counter
             .overlay {
-                if reward != nil {
+                if pendingWelcome != nil || reward?.shimmer == true {
                     if motionReduced {
                         Color.white.opacity(fading ? 0 : 0.35).mask(counter)
                     } else {
@@ -43,9 +45,9 @@ struct TokenRewardCounter: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if let reward = reward {
-                    Text("+\(reward.amount)").font(.subheadline.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(Color.forestTint)
+                if let amount = pendingWelcome == nil ? reward?.amount : "1" {
+                    Text("+\(amount)").font(.subheadline.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(pendingWelcome == nil ? Color.forestTint : Color.secondary)
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(Color(uiColor: .systemBackground).opacity(reduceTransparency ? 1 : 0.94), in: Capsule())
                         .fixedSize().offset(y: motionReduced ? rewardSpace : (fading ? rewardSpace * 0.6 : rewardSpace))
@@ -55,15 +57,22 @@ struct TokenRewardCounter: View {
             }
             .padding(.bottom, reservesRewardSpace ? rewardSpace : 0)
             .allowsHitTesting(false).accessibilityHidden(true)
-            .task(id: reward?.id) {
+            .task(id: pendingWelcome ?? reward?.id) {
+                guard let id = pendingWelcome ?? reward?.id, lastShimmer != id,
+                      pendingWelcome != nil || reward?.shimmer == true else { return }
+                lastShimmer = id
                 sweep = -1; fading = false
-                guard let reward = reward else { return }
                 do {
-                    // Let a queued reward reset its sweep before animating again.
                     try await Task.sleep(nanoseconds: 20_000_000)
-                    let unit = reward.amount == "1" ? "visitor token" : "visitor tokens"
-                    UIAccessibility.post(notification: .announcement, argument: "Received \(reward.amount) \(unit)")
                     withAnimation(.easeOut(duration: motionReduced ? 0 : 0.55)) { sweep = 1.3 }
+                } catch { return }
+            }
+            .task(id: reward?.id) {
+                guard let reward = reward else { return }
+                fading = false
+                let unit = reward.amount == "1" ? "visitor token" : "visitor tokens"
+                UIAccessibility.post(notification: .announcement, argument: "Received \(reward.amount) \(unit)")
+                do {
                     try await Task.sleep(nanoseconds: 300_000_000)
                     withAnimation(.easeOut(duration: motionReduced ? 0.35 : 0.75)) { fading = true }
                     try await Task.sleep(nanoseconds: 800_000_000)

@@ -244,6 +244,10 @@ struct GardenSummaryHeader: View {
     var canCollect = false
     var hasStoredRewards = false
     var collecting = false
+    var pendingWelcome: UUID?
+    var pendingCollection: UUID?
+    @State private var collectionSweep: CGFloat = -1
+    @Environment(\.accessibilityReduceMotion) private var reduceCollectionMotion
     var tokenReward: ConfirmedTokenReward? = nil
     var tokenRewardFinished: (UUID) -> Void = { _ in }
     var tokenReduceMotion = false
@@ -360,7 +364,7 @@ struct GardenSummaryHeader: View {
         ZStack {
             if let sizingCaption { gemStepsLabel(sizingCaption).padding(.horizontal, 4).hidden() }
             if key == "tokens" {
-                TokenRewardCounter(balance: value ?? "Unavailable", reward: tokenReward, finished: tokenRewardFinished,
+                TokenRewardCounter(balance: value ?? "Unavailable", reward: tokenReward, pendingWelcome: pendingWelcome, finished: tokenRewardFinished,
                                    reduceMotionOverride: tokenReduceMotion,
                                    reservesRewardSpace: textSize.isAccessibilitySize || (gems != nil && textSize > .large),
                                    compact: floatingActions)
@@ -445,6 +449,26 @@ struct GardenSummaryHeader: View {
             }.frame(width: floatingActions ? 48 : 44).frame(minHeight: floatingActions ? 48 : 44)
                 .contentShape(Rectangle())
                 .homeFloatingSurface(enabled: floatingActions)
+                .overlay {
+                    if pendingCollection != nil && !(reduceCollectionMotion || tokenReduceMotion) {
+                        GeometryReader { geometry in
+                            LinearGradient(colors: [.clear, .white.opacity(0.7), .clear],
+                                           startPoint: .leading, endPoint: .trailing)
+                                .frame(width: geometry.size.width)
+                                .offset(x: collectionSweep * geometry.size.width)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .task(id: pendingCollection) {
+                    collectionSweep = -1
+                    guard pendingCollection != nil, !(reduceCollectionMotion || tokenReduceMotion) else { return }
+                    do {
+                        try await Task.sleep(nanoseconds: 20_000_000)
+                        withAnimation(.easeOut(duration: 0.55)) { collectionSweep = 1 }
+                    } catch { return }
+                }
                 .overlay(alignment: .topTrailing) {
                     if floatingActions && (hasStoredRewards || canCollect) { HomeAttentionBadge().padding(.trailing, 2) }
                 }
@@ -476,7 +500,8 @@ struct VisitorSummaryHeader: View {
             storedAccessibility: store.summary.map { "\($0.claimableVisits) stored visits, capacity \($0.capacity)" },
             canCollect: store.canCollect,
             hasStoredRewards: (store.summary.flatMap { ExactAmount.integer($0.claimableVisits) } ?? 0) > 0,
-            collecting: store.collecting,
+            collecting: store.collecting, pendingWelcome: store.pendingWelcomeFeedback,
+            pendingCollection: store.pendingCollectionFeedback,
             tokenReward: store.tokenRewards.first, tokenRewardFinished: { store.finishTokenFeedback($0) },
             showsTokens: showsTokens, gems: gems, gemProgress: gemProgress, openGems: openGems,
             floatingActions: floatingActions, information: information,

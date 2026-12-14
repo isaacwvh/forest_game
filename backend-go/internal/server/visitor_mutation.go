@@ -24,7 +24,7 @@ type visitorInput struct {
 	protocol                                int
 	expected                                *int64
 	recovery                                bool
-	compact                                 bool
+	compact, compactView                    bool
 }
 
 func readVisitorMutation(r *http.Request, operation string) (visitorInput, error) {
@@ -139,6 +139,9 @@ func (s *Server) visitorMutation(kind string) operation {
 			return nil, err
 		}
 		input.compact = s.CompactStorage && input.recovery
+		// Legacy reward storage replays the complete original response to older clients.
+		input.compactView = !s.DisableVisitorOptimizations && r.URL.Query().Get("view") == "compact" &&
+			(input.compact || kind != "visitor_welcome" && kind != "visitor_claim")
 		owner, err := lookupProfile(ctx, tx, id, true)
 		if err != nil {
 			return nil, err
@@ -196,7 +199,7 @@ func (s *Server) visitorMutation(kind string) operation {
 		if err := v.persist(ctx, tx); err != nil {
 			return nil, err
 		}
-		summary, err := s.visitorSummary(ctx, tx, owner.ID, v)
+		summary, err := s.visitorSummary(ctx, tx, owner.ID, v, input.compactView)
 		if err != nil {
 			return nil, err
 		}
@@ -393,7 +396,7 @@ func (s *Server) applyReward(ctx context.Context, tx pgx.Tx, owner string, input
 	if err := v.persist(ctx, tx); err != nil {
 		return nil, err
 	}
-	summary, err := s.visitorSummary(ctx, tx, owner, v)
+	summary, err := s.visitorSummary(ctx, tx, owner, v, input.compactView)
 	if err != nil {
 		return nil, err
 	}

@@ -223,6 +223,12 @@ struct APIWorkoutReceipt: Codable {
     var newlyEligibleMinutes: String? = nil
 }
 
+struct APIActivityGardenDelta: Codable {
+    let baseFreshness: String
+    let garden: APIGarden
+    let capacity: APIInventoryCapacity
+}
+
 struct APIActivitySyncResult: Codable {
     let requestId: UUID
     let acceptedAt: Date
@@ -241,6 +247,8 @@ struct APIActivitySyncResult: Codable {
     var recap: APIRewardRecap? = nil
     var hasOtherPendingRecaps: Bool? = nil
     var gardenStateVersion: Int64? = nil
+    var gardenFreshness: String? = nil
+    var gardenDelta: APIActivityGardenDelta? = nil
 }
 
 struct APIRewardRecap: Codable, Identifiable {

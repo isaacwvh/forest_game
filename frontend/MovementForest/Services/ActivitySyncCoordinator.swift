@@ -247,11 +247,11 @@ final class ActivitySyncCoordinator: ObservableObject {
             if enabled {
                 guard canUpload, health.hasRequestedAccess else {
                     message = "Connect Apple Health before syncing steps."
-                    await editor.refresh(); return false
+                    await editor.refresh(allowUnchanged: true); return false
                 }
                 if otherDeviceActive && !replacingDevice {
                     message = "Another iPhone reports activity for this account. Choose Use this iPhone to replace it."
-                    await editor.refresh(); try await loadRecaps(); return false
+                    await editor.refresh(allowUnchanged: true); try await loadRecaps(); return false
                 }
                 let observation = try await observe()
                 observedActivity = true
@@ -294,7 +294,7 @@ final class ActivitySyncCoordinator: ObservableObject {
                 }
             } else { message = "Activity sync is off. Your confirmed garden is up to date." }
             if accepted?.gardenCurrent != true && !(canReuseEntrySnapshot && skippedObservation) {
-                await editor.refresh()
+                await editor.refresh(allowUnchanged: true)
             }
             if let version = accepted?.receipt.gardenStateVersion,
                (editor.confirmed?.stateVersion ?? -1) < version {
@@ -339,7 +339,7 @@ final class ActivitySyncCoordinator: ObservableObject {
                 message = "Offline or confirmation interrupted. Saved requests will retry unchanged when you reconnect."
                 if !observedActivity { await captureOfflineObservation() }
             }
-            await editor.refresh()
+            await editor.refresh(allowUnchanged: true)
             // A recovered enrolment/sync receipt may describe an old device epoch.
             // Refresh status independently even after a definitive queue rejection.
             if issue != nil { try? await refreshStatus() }
@@ -514,7 +514,8 @@ final class ActivitySyncCoordinator: ObservableObject {
                     guard active else { throw CancellationError() }
                     guard result.requestId == operation.id else { throw ForestError.invalidData("Unexpected enrolment receipt.") }
                 case .sync:
-                    let result = try await service.sync(body: operation.body, receipt: operation.receiptMode)
+                    let result = try await service.sync(body: operation.body, receipt: operation.receiptMode,
+                                                        gardenBase: quiet ? nil : editor.activityGardenBase)
                     guard active else { throw CancellationError() }
                     guard result.requestId == operation.id,
                           let gardenID = result.garden?.gardenId ?? result.gardenId,
@@ -528,9 +529,14 @@ final class ActivitySyncCoordinator: ObservableObject {
                             gardenCurrent = try editor.applyActivityReceipt(garden, at: result.acceptedAt,
                                 requestID: runID != nil && runID == presentationSuppressedRun ? nil : operation.id,
                                 inventoryBase: result.replayed == false ? result.baseGardenStateVersion : nil)
+                        } else if let delta = result.gardenDelta, result.replayed == false,
+                                  delta.garden.freshness == result.gardenFreshness {
+                            gardenCurrent = try editor.applyActivityDelta(delta, at: result.acceptedAt,
+                                requestID: runID != nil && runID == presentationSuppressedRun ? nil : operation.id)
                         } else if let version = result.gardenStateVersion, let confirmed = editor.confirmed,
                                   editor.state == .ready, editor.canReadInventory, !editor.showingCached {
-                            gardenCurrent = confirmed.stateVersion >= version
+                            gardenCurrent = confirmed.stateVersion > version || confirmed.stateVersion == version &&
+                                (result.gardenFreshness == nil || confirmed.freshness == result.gardenFreshness)
                         }
                         onConfirmedGrowth?()
                         onAccountProgression?(result.progression, result.wallet)
@@ -567,7 +573,7 @@ final class ActivitySyncCoordinator: ObservableObject {
                 }
                 if !quiet {
                     try await refreshStatus()
-                    await editor.refresh()
+                    await editor.refresh(allowUnchanged: true)
                     guard active, editor.state == .ready, !editor.showingCached else { throw URLError(.cannotLoadFromNetwork) }
                     if operation.kind == .sync, let version = recovery.outcome.gardenStateVersion,
                        (editor.confirmed?.stateVersion ?? -1) < version {

@@ -566,9 +566,12 @@ final class GardenConnection: ObservableObject {
             managedProfileVerified = false
             let client = APIClient(baseURL: auth.configuration.apiURL, tokens: tokens)
             let repository = APIGardenRepository(client: client)
-            if restoreCache, let data = defaults.data(forKey: "supabase.gameProfile.v1"),
-               let saved = try? JSONDecoder().decode(ManagedProfile.self, from: data),
-               saved.identity == tokens.identity, saved.server == repository.serverID {
+            let savedProfile = defaults.data(forKey: "supabase.gameProfile.v1").flatMap {
+                try? JSONDecoder().decode(ManagedProfile.self, from: $0)
+            }.flatMap { saved in
+                saved.identity == tokens.identity && saved.server == repository.serverID ? saved : nil
+            }
+            if restoreCache, let saved = savedProfile {
                 let cached = GardenEditorStore(profile: saved.profile, service: repository, assets: assets, cache: disk)
                 editor = cached
                 await cached.start(refreshRemote: false)
@@ -580,8 +583,23 @@ final class GardenConnection: ObservableObject {
             var initialSnapshot: APIGardenSnapshot?
             LifecycleDiagnostics.event("account verification started id=\(operation)")
             do {
-                initialSnapshot = try await repository.snapshot(catalogVersion: nil)
-                if let snapshot = initialSnapshot { profile = snapshot.profile }
+                let cachedCatalogue = savedProfile.flatMap { saved -> APICatalogue? in
+                    guard let cache = try? disk.load(ConfirmedGardenCache.self, kind: "garden",
+                                                     server: repository.serverID, user: saved.profile.userId),
+                          cache.serverID == repository.serverID, cache.profile.userId == saved.profile.userId,
+                          cache.garden.catalogVersion == cache.catalogue.catalogVersion else { return nil }
+                    return cache.catalogue
+                }
+                initialSnapshot = try await repository.snapshot(catalogVersion: cachedCatalogue?.catalogVersion)
+                if let snapshot = initialSnapshot {
+                    profile = snapshot.profile
+                    if snapshot.catalogue == nil, let cachedCatalogue,
+                       cachedCatalogue.catalogVersion == snapshot.garden.catalogVersion {
+                        initialSnapshot = APIGardenSnapshot(profile: profile, garden: snapshot.garden,
+                            catalogue: cachedCatalogue, inventory: snapshot.inventory, itemInventory: snapshot.itemInventory,
+                            supportsStrategyDigest: snapshot.supportsStrategyDigest)
+                    }
+                }
                 else { profile = try await repository.profile() }
             }
             catch let error as APIError where error.code == "account_required" {

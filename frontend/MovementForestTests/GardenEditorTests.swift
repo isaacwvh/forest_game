@@ -110,6 +110,7 @@ private final class EditorTestService: GardenServing {
     var includesCapacity = false
     var supportsSnapshots = false
     var snapshotCalls = 0
+    var conditionalChecks: [String] = []
     var compactTransforms = false
     var sentInventoryVersions: [Int64?] = []
     func edit(body: Data, knownInventoryStateVersion: Int64?) async throws -> GardenEditResult {
@@ -146,6 +147,13 @@ private final class EditorTestService: GardenServing {
             catalogue: catalogVersion == catalogueValue.catalogVersion ? nil : catalogueValue,
             inventory: try await inventory(after: nil),
             itemInventory: APIItemInventory(items: storedItems, nextCursor: nil, capacity: nil))
+    }
+    func snapshot(catalogVersion: String?, ifCurrent: String?) async throws -> APIGardenRefresh? {
+        if let ifCurrent {
+            conditionalChecks.append(ifCurrent)
+            if current.freshness == ifCurrent { return .unchanged }
+        }
+        return try await snapshot(catalogVersion: catalogVersion).map(APIGardenRefresh.snapshot)
     }
     func garden() async throws -> APIGarden { current }
     func inventory(after: UUID?) async throws -> APIInventory {
@@ -201,6 +209,31 @@ private final class EditorTestService: GardenServing {
 
 @MainActor
 final class GardenEditorTests: XCTestCase {
+    func testConditionalRefreshAndActivityDeltaKeepConfirmedInventory() async throws {
+        let service = EditorTestService(try EditorContract.load())
+        service.supportsSnapshots = true
+        service.current.freshness = "original"
+        let store = try makeStore(service)
+        await store.start()
+        let inventory = store.inventory
+        await store.refresh(allowUnchanged: true)
+        XCTAssertEqual(service.conditionalChecks, ["original"])
+        XCTAssertEqual(service.snapshotCalls, 1)
+
+        var garden = service.current
+        garden.freshness = "grown"
+        garden.stateVersion += 1
+        let capacity = APIInventoryCapacity(ownedPlants: inventory.count, plantedPlants: 0,
+            storedPlants: inventory.count, plantLimit: 50, plantedLimit: 20, unopenedPacks: 0, packLimit: 50)
+        XCTAssertFalse(try store.applyActivityDelta(.init(baseFreshness: "stale", garden: garden, capacity: capacity),
+                                                     at: Date(), requestID: nil))
+        XCTAssertTrue(try store.applyActivityDelta(.init(baseFreshness: "original", garden: garden, capacity: capacity),
+                                                    at: Date(), requestID: nil))
+        XCTAssertEqual(store.confirmed?.freshness, "grown")
+        XCTAssertEqual(store.inventory, inventory)
+        XCTAssertEqual(service.snapshotCalls, 1)
+    }
+
     func testEditorRenderingCacheInvalidatesOnDraftAndRefreshButNotSelection() async throws {
         let service = EditorTestService(try EditorContract.load())
         let store = try makeStore(service)
