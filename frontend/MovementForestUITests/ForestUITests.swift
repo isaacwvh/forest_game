@@ -1052,38 +1052,44 @@ final class ForestUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["plantDetails.stage"].waitForExistence(timeout: 5))
     }
 
-    func testPerformanceTabKeepsRenderingSettingsAcrossRelaunch() throws {
+    func testPerformanceTabKeepsRenderingSettingsAcrossRelaunch() {
         let app = XCUIApplication()
         app.launchArguments = ["--fixture-health", "--fixture-garden"]
         let settings = app.buttons["Settings"]
-        let toggles = ["settings.gardenAnimations", "settings.gardenShadows", "settings.lowerGardenResolution",
-                       "settings.reducedGardenEffects"].map { app.switches[$0] }
+        let controls = ["settings.gardenAnimations", "settings.gardenShadows", "settings.lowerGardenResolution",
+                        "settings.reducedGardenEffects"].map { app.segmentedControls[$0] }
         func openSettings() {
             XCTAssertTrue(settings.waitForExistence(timeout: 15))
             settings.tap()
             let performance = app.buttons["settings.performance"]
             XCTAssertTrue(performance.waitForExistence(timeout: 5))
-            for toggle in toggles { XCTAssertFalse(toggle.exists) }
+            for control in controls { XCTAssertFalse(control.exists) }
             performance.tap()
-            for toggle in toggles { XCTAssertTrue(toggle.waitForExistence(timeout: 5)) }
+            for control in controls { XCTAssertTrue(control.waitForExistence(timeout: 5)) }
         }
 
         app.launch()
         openSettings()
-        let initialValues = try toggles.map { try XCTUnwrap($0.value as? String) }
-        let changedValues = initialValues.map { $0 == "1" ? "0" : "1" }
-        for (toggle, changed) in zip(toggles, changedValues) {
-            toggle.tap()
-            XCTAssertEqual(toggle.value as? String, changed)
+        let initialSelections = controls.map { control -> String in
+            let off = control.buttons["Off"], on = control.buttons["On"]
+            XCTAssertTrue(off.exists && on.exists)
+            XCTAssertLessThan(off.frame.midX, on.frame.midX)
+            XCTAssertNotEqual(off.isSelected, on.isSelected)
+            return off.isSelected ? "Off" : "On"
+        }
+        let changedSelections = initialSelections.map { $0 == "Off" ? "On" : "Off" }
+        for (control, changed) in zip(controls, changedSelections) {
+            control.buttons[changed].tap()
+            XCTAssertTrue(control.buttons[changed].isSelected)
         }
 
         app.terminate()
         app.launch()
         openSettings()
-        for (toggle, changed) in zip(toggles, changedValues) { XCTAssertEqual(toggle.value as? String, changed) }
-        for (toggle, initial) in zip(toggles, initialValues) {
-            toggle.tap()
-            XCTAssertEqual(toggle.value as? String, initial)
+        for (control, changed) in zip(controls, changedSelections) { XCTAssertTrue(control.buttons[changed].isSelected) }
+        for (control, initial) in zip(controls, initialSelections) {
+            control.buttons[initial].tap()
+            XCTAssertTrue(control.buttons[initial].isSelected)
         }
     }
 

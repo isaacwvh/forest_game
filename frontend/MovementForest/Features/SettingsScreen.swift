@@ -112,6 +112,7 @@ private enum SettingsTab: String, CaseIterable {
 }
 
 private struct PerformanceSettingsPage: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     @AppStorage(GardenRenderPolicy.gardenAnimationsEnabledKey) private var gardenAnimationsEnabled = true
     @AppStorage(GardenRenderPolicy.gardenShadowsEnabledKey) private var gardenShadowsEnabled = true
     @AppStorage(GardenRenderPolicy.lowerGardenResolutionKey) private var lowerGardenResolution = false
@@ -120,25 +121,41 @@ private struct PerformanceSettingsPage: View {
     var body: some View {
         AuthJournalPage {
             VStack(spacing: 0) {
-                setting("Animate plants and items", isOn: $gardenAnimationsEnabled, id: "settings.gardenAnimations")
+                setting("Plant and item animations", preference: $gardenAnimationsEnabled, id: "settings.gardenAnimations")
                 Divider()
-                setting("Garden shadows", isOn: $gardenShadowsEnabled, id: "settings.gardenShadows")
+                setting("Garden shadows", preference: $gardenShadowsEnabled, id: "settings.gardenShadows")
                 Divider()
-                setting("Lower 3D resolution", isOn: $lowerGardenResolution, id: "settings.lowerGardenResolution")
+                setting("High 3D resolution", preference: $lowerGardenResolution, inverted: true,
+                        id: "settings.lowerGardenResolution")
                 Divider()
-                setting("Reduce growth and watering effects", isOn: $reducedGardenEffects, id: "settings.reducedGardenEffects")
+                setting("Full growth and watering effects", preference: $reducedGardenEffects, inverted: true,
+                        id: "settings.reducedGardenEffects")
             }
             .padding(.horizontal, 16)
             .background(JournalTheme.sage, in: RoundedRectangle(cornerRadius: 12))
         }
     }
 
-    private func setting(_ title: LocalizedStringKey, isOn: Binding<Bool>, id: String) -> some View {
-        Toggle(isOn: isOn) {
+    private func setting(_ title: LocalizedStringKey, preference: Binding<Bool>, inverted: Bool = false,
+                         id: String) -> some View {
+        let isOn = inverted ? Binding(get: { !preference.wrappedValue }, set: { preference.wrappedValue = !$0 }) : preference
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) :
+            AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             Text(title).font(.body.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityHidden(true)
+            Picker(title, selection: isOn) {
+                Text("Off").tag(false)
+                Text("On").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityLabel(Text(title))
+            .accessibilityIdentifier(id)
+            .frame(width: textSize.isAccessibilitySize ? nil : 116)
         }
         .padding(.vertical, 8)
         .frame(minHeight: 44)
-        .accessibilityIdentifier(id)
     }
 }
